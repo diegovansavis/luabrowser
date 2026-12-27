@@ -1,0 +1,560 @@
+//! Uma aba = um controller WebView2 (Chromium) dentro da janela principal.
+
+use std::ffi::c_void;
+
+use webview2_com::take_pwstr;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    ContentLoadingEventHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, CoreWebView2EnvironmentOptions,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, HistoryChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+};
+use windows::core::{Interface, IUnknown, PCWSTR, BOOL, PWSTR};
+use windows::Win32::Foundation::{HWND, RECT};
+
+use crate::store;
+use crate::wide;
+
+pub struct Tab {
+    pub id: usize,
+    pub title: String,
+    pub url: String,
+    pub can_back: bool,
+    pub can_fwd: bool,
+    pub loading: bool,
+    pub private: bool,
+    pub controller: Option<ICoreWebView2Controller>,
+    pub webview: Option<ICoreWebView2>,
+}
+
+impl Tab {
+    pub fn new(id: usize, private: bool) -> Self {
+        Self {
+            id,
+            title: "Nova aba".into(),
+            url: String::new(),
+            can_back: false,
+            can_fwd: false,
+            loading: false,
+            private,
+            controller: None,
+            webview: None,
+        }
+    }
+
+    pub fn back(&self) {
+        if let Some(w) = &self.webview { let _ = unsafe { w.GoBack() }; }
+    }
+    pub fn forward(&self) {
+        if let Some(w) = &self.webview { let _ = unsafe { w.GoForward() }; }
+    }
+    pub fn reload(&self) {
+        if let Some(w) = &self.webview { let _ = unsafe { w.Reload() }; }
+    }
+    pub fn navigate(&self, url: &str) {
+        if let Some(w) = &self.webview {
+            let u = normalize_url(url);
+            let v = wide(&u);
+            let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+        }
+    }
+    pub fn navigate_raw(&self, url: &str) {
+        self.navigate(url);
+    }
+}
+
+/// Garante esquema: "site.com" vira "https://site.com".
+pub fn normalize_url(input: &str) -> String {
+    let t = input.trim();
+    if t.is_empty() {
+        return t.into();
+    }
+    if t.contains("://") || t.starts_with("about:") || t.starts_with("data:") || t.starts_with("file:") {
+        return t.into();
+    }
+    if t == "localhost" || t.starts_with("localhost:") || t.starts_with("127.0.0.1") {
+        return format!("http://{t}");
+    }
+    format!("https://{t}")
+}
+
+// ------------------------------------------------------------------ ambiente
+
+fn pwstr_of(s: &str) -> PWSTR {
+    let v: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let p = Box::into_raw(v.into_boxed_slice()) as *mut u16;
+    PWSTR(p)
+}
+
+fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Environment, String> {
+    let mut opts = CoreWebView2EnvironmentOptions::default();
+    unsafe {
+        opts.set_enable_tracking_prevention(tracking);
+        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection".into());
+    }
+    let opts_com: ICoreWebView2EnvironmentOptions = opts.into();
+    let udf_w = crate::wide(&udf.to_string_lossy());
+    let out = std::sync::Arc::new(std::sync::Mutex::new(None::<ICoreWebView2Environment>));
+    let out2 = out.clone();
+    let res = unsafe {
+        CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| {
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    PCWSTR(udf_w.as_ptr()),
+                    &opts_com,
+                    &handler,
+                )
+                .map_err(|e| webview2_com::Error::WindowsError(e))
+            }),
+            Box::new(move |_res: windows::core::Result<()>, env: Option<ICoreWebView2Environment>| {
+                *out2.lock().unwrap() = env;
+                Ok(())
+            }),
+        )
+    };
+    res.map_err(|e| format!("ambiente WebView2: {e:?}"))?;
+    out.lock().unwrap().take().ok_or_else(|| "ambiente WebView2 vazio".to_string())
+}
+
+// ------------------------------------------------------------------ Browser
+
+pub struct Browser {
+    pub hwnd: HWND,
+    pub env: ICoreWebView2Environment,
+    pub env_private: Option<ICoreWebView2Environment>,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub next_id: usize,
+    pub settings: store::Settings,
+    pub favs: Vec<store::Favorite>,
+}
+
+impl Browser {
+    /// Cria o navegador já com a janela pronta. Chamado uma vez na UI thread.
+    pub fn new(hwnd: HWND) -> Result<Self, String> {
+        let settings = store::load_settings();
+        let env = make_env(&store::udf_dir(), settings.do_not_track)?;
+        Ok(Self {
+            hwnd,
+            env,
+            env_private: None,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            settings,
+            favs: store::load_favorites(),
+        })
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
+    }
+
+    fn env_for(&mut self, private: bool) -> Result<ICoreWebView2Environment, String> {
+        if private {
+            if self.env_private.is_none() {
+                let d = store::data_dir().join("webview2-udf-inprivate");
+                let _ = std::fs::remove_dir_all(&d);
+                std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+                self.env_private = Some(make_env(&d, true)?);
+            }
+            Ok(self.env_private.clone().unwrap())
+        } else {
+            Ok(self.env.clone())
+        }
+    }
+
+    /// Abre uma aba e navega. `url` vazio = pagina inicial.
+    pub fn open_tab(&mut self, url: &str, private: bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut tab = Tab::new(id, private);
+        if !url.is_empty() {
+            tab.url = normalize_url(url);
+            tab.title = tab.url.clone();
+        }
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.spawn_controller(id);
+        crate::refresh_chrome(self);
+    }
+
+    fn spawn_controller(&mut self, id: usize) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else { return };
+        if self.tabs[idx].controller.is_some() {
+            return;
+        }
+        let private = self.tabs[idx].private;
+        let env = match self.env_for(private) {
+            Ok(e) => e,
+            Err(e) => {
+                crate::log_error(&format!("env aba {id}: {e}"));
+                return;
+            }
+        };
+        let bptr = self as *mut Browser as usize;
+        let hwnd = self.hwnd;
+        let is_active = idx == self.active;
+
+        // Controller (com opcao InPrivate quando a aba e anonima).
+        let controller: std::sync::Arc<std::sync::Mutex<Option<ICoreWebView2Controller>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        fn mk_handler(slot: std::sync::Arc<std::sync::Mutex<Option<ICoreWebView2Controller>>>) -> ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+            CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                move |_res: windows::core::Result<()>, ctl: Option<ICoreWebView2Controller>| {
+                    *slot.lock().unwrap() = ctl;
+                    Ok(())
+                },
+            ))
+        }
+        let cb_res = unsafe {
+            match env.cast::<ICoreWebView2Environment10>() {
+                Ok(env10) => {
+                    match env10.CreateCoreWebView2ControllerOptions() {
+                        Ok(o) => {
+                            let _ = o.SetIsInPrivateModeEnabled(private);
+                            env10.CreateCoreWebView2ControllerWithOptions(hwnd, &o, &mk_handler(controller.clone()))
+                        }
+                        Err(_) => env.CreateCoreWebView2Controller(hwnd, &mk_handler(controller.clone())),
+                    }
+                }
+                Err(_) => env.CreateCoreWebView2Controller(hwnd, &mk_handler(controller.clone())),
+            }
+        };
+        if let Err(e) = cb_res {
+            crate::log_error(&format!("controller aba {id}: {e:?}"));
+            return;
+        }
+        let ctl = match wait_controller(&controller) {
+            Some(c) => c,
+            None => {
+                crate::log_error(&format!("controller aba {id}: timeout"));
+                return;
+            }
+        };
+
+        let webview = match unsafe { ctl.CoreWebView2() } {
+            Ok(w) => w,
+            Err(e) => {
+                crate::log_error(&format!("webview aba {id}: {e:?}"));
+                return;
+            }
+        };
+
+        wire_events(&webview, id, bptr);
+
+        let _ = unsafe { ctl.SetIsVisible(is_active) };
+        let r = self.content_rect();
+        let _ = unsafe { ctl.SetBounds(r) };
+
+        if let Ok(settings) = unsafe { webview.Settings() } {
+            let _ = unsafe { settings.SetIsStatusBarEnabled(false) };
+            let _ = unsafe { settings.SetAreDevToolsEnabled(true) };
+            let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(true) };
+            let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(true) };
+            let _ = unsafe { settings.SetAreHostObjectsAllowed(false) };
+        }
+
+        let target = if self.tabs[idx].url.is_empty() {
+            normalize_url(&self.settings.home)
+        } else {
+            self.tabs[idx].url.clone()
+        };
+        self.tabs[idx].controller = Some(ctl);
+        self.tabs[idx].webview = Some(webview);
+        if let Some(w) = &self.tabs[idx].webview {
+            let v = wide(&target);
+            let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+        }
+    }
+
+    /// Retangulo de conteudo (abaixo do chrome) em coordenadas do cliente.
+    pub fn content_rect(&self) -> RECT {
+        crate::content_rect(self.hwnd)
+    }
+
+    pub fn activate(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.active = idx;
+        for (i, t) in self.tabs.iter().enumerate() {
+            if let Some(c) = &t.controller {
+                let _ = unsafe { c.SetIsVisible(i == idx) };
+            }
+        }
+        if let Some(t) = self.active_tab() {
+            if let Some(c) = &t.controller {
+                let r = self.content_rect();
+                let _ = unsafe { c.SetBounds(r) };
+            }
+        }
+        crate::refresh_chrome(self);
+    }
+
+    pub fn close_tab(&mut self, id: usize) {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else { return };
+        self.tabs.remove(pos);
+        if self.tabs.is_empty() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(self.hwnd), crate::WM_VZ_CLOSE_TAB, windows::Win32::Foundation::WPARAM(usize::MAX), windows::Win32::Foundation::LPARAM(0));
+            }
+            return;
+        }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+        self.activate(self.active);
+    }
+
+    /// Fecha tudo e salva sessao. Chamado no WM_CLOSE/WM_DESTROY.
+    pub fn shutdown(&mut self) {
+        if self.settings.restore_session {
+            let tabs: Vec<store::SessionTab> = self.tabs.iter().map(|t| store::SessionTab {
+                url: if t.url.is_empty() { self.settings.home.clone() } else { t.url.clone() },
+                title: t.title.clone(),
+            }).collect();
+            store::save_session(&tabs);
+        }
+        if let Some(e) = self.env_private.take() {
+            drop(e);
+            let d = store::data_dir().join("webview2-udf-inprivate");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+}
+
+/// Espera o callback do CreateController sem bloquear para sempre.
+fn wait_controller(slot: &std::sync::Mutex<Option<ICoreWebView2Controller>>) -> Option<ICoreWebView2Controller> {
+    for _ in 0..400 {
+        if let Some(c) = slot.lock().unwrap().take() {
+            return Some(c);
+        }
+        unsafe {
+            let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+            if windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                &mut msg, None, 0, 0,
+                windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+            ).as_bool() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+                windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    slot.lock().unwrap().take()
+}
+
+// ------------------------------------------------------------------ eventos
+
+fn reg_token() -> i64 {
+    0
+}
+
+fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
+    // NavigationStarting -> loading = true
+    {
+        let h = NavigationStartingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, _a: Option<ICoreWebView2NavigationStartingEventArgs>| {
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+                t.loading = true;
+            }
+            crate::refresh_chrome(b);
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_NavigationStarting(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // NavigationCompleted -> url/titulo/nav state + historico
+    {
+        let h = NavigationCompletedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
+            let _ = args;
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+                if let Some(w) = &wv {
+                    let mut sp = PWSTR::null();
+                    if unsafe { w.Source(&mut sp) }.is_ok() {
+                        let s = take_pwstr(sp);
+                        if !s.is_empty() && s != "about:blank" {
+                            t.url = s;
+                        }
+                    }
+                    let mut cb = BOOL(0);
+                    let mut cf = BOOL(0);
+                    t.can_back = unsafe { w.CanGoBack(&mut cb) }.is_ok() && cb.as_bool();
+                    t.can_fwd = unsafe { w.CanGoForward(&mut cf) }.is_ok() && cf.as_bool();
+                    let mut tp = PWSTR::null();
+                    if unsafe { w.DocumentTitle(&mut tp) }.is_ok() {
+                        let tt = take_pwstr(tp);
+                        if !tt.is_empty() { t.title = tt.clone(); }
+                    }
+                }
+                t.loading = false;
+                let title = t.title.clone();
+                let url = t.url.clone();
+                store::add_history(&url, &title);
+            }
+            crate::refresh_chrome(b);
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_NavigationCompleted(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // DocumentTitleChanged -> titulo da aba em tempo real
+    {
+        let h = DocumentTitleChangedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, _a: Option<IUnknown>| {
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            if let (Some(w), Some(t)) = (&wv, b.tabs.iter_mut().find(|t| t.id == id)) {
+                let mut tp = PWSTR::null();
+                if unsafe { w.DocumentTitle(&mut tp) }.is_ok() {
+                    let tt = take_pwstr(tp);
+                    if !tt.is_empty() && tt != t.title {
+                        t.title = tt;
+                        crate::refresh_chrome(b);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_DocumentTitleChanged(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // HistoryChanged -> voltar/avancar
+    {
+        let h = HistoryChangedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, _a: Option<IUnknown>| {
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            if let (Some(w), Some(t)) = (&wv, b.tabs.iter_mut().find(|t| t.id == id)) {
+                let mut cb = BOOL(0);
+                let mut cf = BOOL(0);
+                t.can_back = unsafe { w.CanGoBack(&mut cb) }.is_ok() && cb.as_bool();
+                t.can_fwd = unsafe { w.CanGoForward(&mut cf) }.is_ok() && cf.as_bool();
+            }
+            crate::refresh_chrome(b);
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_HistoryChanged(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // SourceChanged / ContentLoading -> mantidos para futuros ajustes
+    {
+        let h = SourceChangedEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, _a: Option<ICoreWebView2SourceChangedEventArgs>| Ok(())));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_SourceChanged(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+    {
+        let h = ContentLoadingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, _a: Option<ICoreWebView2ContentLoadingEventArgs>| Ok(())));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_ContentLoading(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // NewWindowRequested -> nova aba (ou bloqueia popup)
+    {
+        let h = NewWindowRequestedEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
+            let Some(a) = args else { return Ok(()) };
+            let mut user = BOOL(0);
+            let _ = unsafe { a.IsUserInitiated(&mut user) };
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            let block = b.settings.block_popups && !user.as_bool();
+            let mut p = PWSTR::null();
+            let url = if unsafe { a.Uri(&mut p) }.is_ok() { take_pwstr(p) } else { String::new() };
+            if block {
+                let _ = unsafe { a.SetHandled(true) };
+            } else if !url.is_empty() {
+                crate::post_open_tab(b.hwnd, &url, false);
+                let _ = unsafe { a.SetHandled(true) };
+            }
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_NewWindowRequested(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // WindowCloseRequested -> window.close() fecha a aba
+    {
+        let h = WindowCloseRequestedEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, _a: Option<IUnknown>| {
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            crate::post_close_tab(b.hwnd, id);
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_WindowCloseRequested(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
+    // DownloadStarting -> salva em Downloads\VelozBrowser sem dialogo
+    // (evento existe a partir do ICoreWebView2_4)
+    if let Ok(wv4) = webview.cast::<ICoreWebView2_4>() {
+        let h = DownloadStartingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2DownloadStartingEventArgs>| {
+            let Some(a) = args else { return Ok(()) };
+            if let Ok(op) = unsafe { a.DownloadOperation() } {
+                let mut up = PWSTR::null();
+                let uri = if unsafe { op.Uri(&mut up) }.is_ok() { take_pwstr(up) } else { String::new() };
+                let mut cp = PWSTR::null();
+                let cd = if unsafe { op.ContentDisposition(&mut cp) }.is_ok() { take_pwstr(cp) } else { String::new() };
+                let name = suggested_name(&uri, &cd);
+                let dest = unique_path(&store::downloads_dir().join(&name));
+                let dstr = dest.to_string_lossy().to_string();
+                let v = wide(&dstr);
+                let _ = unsafe { a.SetResultFilePath(PCWSTR(v.as_ptr())) };
+                let _ = unsafe { a.SetHandled(true) };
+                store::add_download(&dstr, &uri);
+            }
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { wv4.add_DownloadStarting(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+}
+
+fn suggested_name(uri: &str, content_disposition: &str) -> String {
+    if let Some(i) = content_disposition.find("filename=") {
+        let rest = &content_disposition[i + 9..];
+        let name = rest.trim_start_matches('"').split('"').next().unwrap_or("");
+        if !name.is_empty() && !name.contains('/') && !name.contains('\\') {
+            return name.to_string();
+        }
+    }
+    let tail = uri.rsplit('/').next().unwrap_or("download");
+    let tail = tail.split('?').next().unwrap_or("download");
+    let tail = tail.split('#').next().unwrap_or("download");
+    if tail.is_empty() || !tail.contains('.') {
+        format!("{tail}-download.bin")
+    } else {
+        tail.to_string()
+    }
+}
+
+fn unique_path(p: &std::path::Path) -> std::path::PathBuf {
+    if !p.exists() {
+        return p.to_path_buf();
+    }
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+    for i in 1..1000 {
+        let cand = p.with_file_name(format!("{stem} ({i}).{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    p.to_path_buf()
+}
