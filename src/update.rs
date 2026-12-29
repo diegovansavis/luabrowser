@@ -163,7 +163,10 @@ fn content_length(h: *mut core::ffi::c_void) -> Option<u64> {
         if ok.is_err() || sz < 4 {
             return None;
         }
-        let s = String::from_utf16_lossy(&buf[..(sz as usize / 2).saturating_sub(1)]);
+        // sz volta em bytes; o texto pode ou nao trazer o nulo final
+        let chars = (sz as usize / 2).min(buf.len());
+        let end = buf[..chars].iter().position(|&c| c == 0).unwrap_or(chars);
+        let s = String::from_utf16_lossy(&buf[..end]);
         s.trim().parse().ok()
     }
 }
