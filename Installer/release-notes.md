@@ -1,17 +1,36 @@
-VelozBrowser 1.1.0 — navegador completo
+VelozBrowser 1.2.0 — nova interface + correção de anúncios do YouTube
 
-- Escudo de anúncios e rastreadores ligado por padrão, com listas abertas atualizadas automaticamente (EasyList, EasyPrivacy, uAssets) e bloqueio no pedido de rede antes de baixar, mais limpeza visual do espaço vazio
-- Escudo mostra quantos itens foram bloqueados na página e permite desligar/religa o bloqueio só naquele site
-- Sugestões ao digitar na barra de endereço (favoritos + histórico + busca)
-- Página de erro própria com "Tentar de novo" e "Voltar"
-- Busca na página com Ctrl+F (resultados, anterior/próximo)
-- Barra de favoritos que mostra/esconde, favoritos salvos de verdade
-- Tema claro/escuro/seguir o Windows, zoom padrão configurável
-- Downloads com nome, progresso e tamanho, pausar/continuar/cancelar, abrir arquivo e pasta
-- Configurações completas: página inicial, mecanismo de pesquisa, pasta de downloads, zoom, privacidade
-- Janela anônima separada (InPrivate, sem histórico, favoritos ou downloads na lista)
-- Ícone do site nas abas, indicador de carregando, cadeado/aviso de segurança
-- Menu principal completo, atalhos de teclado e botões do mouse (voltar/avançar)
-- Sem janela de console, maximizar/restacionar, janela lembra tamanho e posição, instância única
+Interface redesenhada por completo, com identidade própria:
+- Abas em pílulas arredondadas com avatar do site, título legível,
+  indicador de carregamento, fechamento em um clique e rolagem horizontal
+  quando há muitas abas — nenhuma aba some nem espreme o texto
+- Barra de endereço em cápsula com cadeado/aviso, escudo com contador de
+  bloqueios e estrela de favorito dentro da barra
+- Botões da barra todos no mesmo tamanho e estilo, com ícones vetoriais
+  próprios e resposta visual ao passar o mouse
+- Sugestões ao digitar em cartão arredondado com navegação por teclado
+- Barra de favoritos em pílulas, menu principal e menu de botão direito em
+  cartão moderno com ícones e atalhos
+- Página de nova guia própria com busca em destaque e favoritos
+- Janela anônima com identidade visual roxa própria
+- Histórico, downloads e configurações no mesmo visual das janelas novas
+- Página de erro própria, painel do escudo em cartão claro e fácil de ler
+- Temas claro, escuro e "seguir o Windows" aplicados em tudo, sem quebrar
+  cor, ícone, menu ou janela de configuração
 
-Honestidade: nenhum bloqueador de anúncios garante 100% para sempre — o YouTube muda a forma de exibir anúncios com frequência. As listas são atualizadas sozinhas e o bloqueio por site pode ser desligado em um clique no escudo.
+YouTube — anúncio patrocinado corrigido na raiz:
+- O anúncio chegava pela resposta da API interna do YouTube, não por URL
+  bloqueável. Agora há três camadas: regras de rede próprias para os
+  endpoints de anúncio, limpeza visual (CSS) dos espaços de anúncio e um
+  script que limpa os campos de anúncio das respostas da API — sem tela
+  preta, sem travar o vídeo e sem afetar login, comentários e botões
+- Regras "|||dominio" das listas que nunca casavam foram corrigidas
+
+Preservado: janela única sem console, instância única, abas e sessão
+restaurada, navegação, sugestões, atalhos, favoritos, histórico, downloads,
+janela anônima, configurações, página de erro, menu de contexto, busca na
+página (Ctrl+F), zoom, atualização silenciosa sem botão e instalador rápido.
+
+Honestidade: nenhum bloqueador de anúncios garante 100% para sempre — o
+YouTube muda a forma de exibir anúncios com frequência. As listas são
+atualizadas sozinhas e o bloqueio por site pode ser desligado no escudo.
