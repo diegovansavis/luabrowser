@@ -251,46 +251,14 @@ pub fn check_and_update() {
     let tmp = std::env::temp_dir().join(format!("VelozBrowser-Setup-{version}.exe"));
     match download_file(&url, &tmp) {
         Ok(()) => {
-            // instala em silencio; espera o instalador terminar antes de reabrir,
-            // senao o Inno pode matar a instancia recem-aberta no meio da copia
+            // o instalador mata o app, copia e reabre sozinho (entrada [Run]
+            // postinstall do Inno, sem skipifsilent) — sair ja
             let exe = tmp.to_string_lossy().to_string();
-            let setup_name = tmp.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let _ = std::process::Command::new(&exe)
                 .args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"])
                 .spawn();
-            for _ in 0..60 {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if !process_running(&setup_name) {
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            if let Ok(exe_path) = std::env::current_exe() {
-                for _ in 0..5 {
-                    if std::process::Command::new(&exe_path)
-                        .arg("--vz-reopen")
-                        .spawn()
-                        .is_ok()
-                    {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
-            }
             std::process::exit(0);
         }
         Err(e) => crate::log_error(&format!("update download: {e}")),
     }
-}
-
-/// true se ainda existe processo com esse nome de imagem (tasklist).
-fn process_running(image_name: &str) -> bool {
-    let Ok(out) = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("IMAGENAME eq {image_name}"), "/NH", "/FO", "CSV"])
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.contains(&format!("\"{image_name}\""))
 }

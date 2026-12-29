@@ -1691,11 +1691,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 // ---------------------------------------------------------------- main
 
 fn main() {
-    // reabertura pos-update: espera o processo antigo morrer antes de
-    // disputar o mutex de instancia unica
-    if std::env::args().any(|a| a == "--vz-reopen") {
-        std::thread::sleep(std::time::Duration::from_secs(6));
-    }
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     adblock::init();
 
