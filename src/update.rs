@@ -187,6 +187,11 @@ fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
     r
 }
 
+/// GET simples reutilizavel (adblock, sugestoes etc). Devolve o corpo.
+pub fn http_get(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    get_bytes(url, Some("User-Agent: VelozBrowser\r\n"), max)
+}
+
 fn parse_version(tag: &str) -> Vec<u64> {
     tag.trim_start_matches('v')
         .split('.')

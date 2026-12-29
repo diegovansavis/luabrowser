@@ -1,0 +1,118 @@
+name: Publicar release
+
+# Ao subir uma versao nova (mudar version no Cargo.toml e dar push na main),
+# este fluxo compila o navegador, gera o instalador Inno Setup e cria a release
+# v<versao> com o asset VelozBrowser-Setup-<versao>.exe, que e o que o update
+# automatico do VelozBrowser procura. Se a release da versao ja existir, nao faz nada.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ler versao do Cargo.toml
+        id: ver
+        shell: pwsh
+        run: |
+          $toml = Get-Content Cargo.toml -Raw
+          if ($toml -match '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { $ver = $Matches[1] } else { throw "Versao nao encontrada no Cargo.toml" }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Versao: $ver"
+
+      - name: Verificar se a release ja existe
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v${{ steps.ver.outputs.version }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release v${{ steps.ver.outputs.version }} ja existe; nada a fazer."
+            "exists=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
+      - name: Instalar Rust (target GNU)
+        if: steps.check.outputs.exists == 'false'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Instalar MSYS2 (gcc/windres para o target GNU)
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          choco install msys2 -y --no-progress
+          $bash = 'C:\tools\msys64\usr\bin\bash.exe'
+          if (-not (Test-Path $bash)) { $bash = 'C:\msys64\usr\bin\bash.exe' }
+          & $bash -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc"
+          if ($LASTEXITCODE -ne 0) { throw "pacman falhou ($LASTEXITCODE)" }
+
+      - name: Compilar release
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $msys = 'C:\tools\msys64\ucrt64\bin'
+          if (-not (Test-Path $msys)) { $msys = 'C:\msys64\ucrt64\bin' }
+          $env:PATH = "$msys;$env:PATH"
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build falhou ($LASTEXITCODE)" }
+
+      - name: Copiar WebView2Loader.dll
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $wv2 = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter 'WebView2Loader.dll' |
+              Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $wv2) { throw 'WebView2Loader.dll nao encontrado no cargo registry' }
+          Copy-Item $wv2.FullName 'target\release\WebView2Loader.dll'
+          New-Item -ItemType Directory -Force 'Installer\publish' | Out-Null
+          Copy-Item 'target\release\velozbrowser.exe' 'Installer\publish\velozbrowser.exe' -Force
+          Copy-Item 'target\release\WebView2Loader.dll' 'Installer\publish\WebView2Loader.dll' -Force
+
+      - name: Gerar instalador (Inno Setup)
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" Installer\VelozBrowser.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
+          $setup = "Installer\Output\VelozBrowser-Setup-${{ steps.ver.outputs.version }}.exe"
+          if (-not (Test-Path $setup)) { throw "Instalador nao gerado: $setup" }
+          Write-Host "Instalador gerado: $setup"
+
+      - name: Criar release no GitHub
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $notes = 'Installer/release-notes.md'
+          if (-not (Test-Path $notes)) {
+            "VelozBrowser $ver" | Set-Content $notes -Encoding UTF8
+          }
+          gh release create "v$ver" "Installer\Output\VelozBrowser-Setup-$ver.exe" `
+            --title "VelozBrowser $ver" --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create falhou ($LASTEXITCODE)" }

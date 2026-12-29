@@ -101,9 +101,69 @@ pub fn load_downloads() -> Vec<DownloadEntry> {
 }
 
 pub fn downloads_dir() -> PathBuf {
-    let d = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads").join("VelozBrowser");
-    let _ = fs::create_dir_all(&d);
+    let custom = read_json::<Settings>("settings.json").downloads_dir;
+    let d = if custom.trim().is_empty() {
+        PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads").join("VelozBrowser")
+    } else {
+        PathBuf::from(custom.trim())
+    };
+    let _ = std::fs::create_dir_all(&d);
     d
+}
+
+// ---------------------------------------------------------------- downloads ao vivo
+// progresso dos downloads em andamento nesta sessao (memoria, some ao fechar)
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, Default)]
+pub struct DlState {
+    pub received: i64,
+    pub total: i64,
+    pub state: i32, // 0=andando 1=pausado 2=concluido 3=cancelado/interrompido
+}
+
+static DL: Mutex<Option<HashMap<String, DlState>>> = Mutex::new(None);
+
+fn dl_map() -> std::sync::MutexGuard<'static, Option<HashMap<String, DlState>>> {
+    DL.lock().unwrap()
+}
+
+pub fn dl_set(path: &str, received: i64, total: i64, state: i32) {
+    let mut g = dl_map();
+    let m = g.get_or_insert_with(HashMap::new);
+    m.insert(path.to_string(), DlState { received, total, state });
+}
+
+pub fn dl_get(path: &str) -> Option<DlState> {
+    dl_map().as_ref().and_then(|m| m.get(path).copied())
+}
+
+pub fn clear_downloads() {
+    let _ = fs::remove_file(data_dir().join("downloads.json"));
+    if let Some(m) = dl_map().as_mut() { m.clear(); }
+}
+
+/// Texto curto do estado para a lista de downloads.
+pub fn dl_label(path: &str) -> String {
+    fn mb(n: i64) -> String {
+        if n >= 1 << 20 { format!("{:.1} MB", n as f64 / (1 << 20) as f64) }
+        else if n > 0 { format!("{} KB", n / 1024) }
+        else { String::new() }
+    }
+    match dl_get(path) {
+        Some(s) if s.state == 0 && s.total > 0 => {
+            let pct = (s.received * 100 / s.total).max(1);
+            let sz = mb(s.received);
+            if sz.is_empty() { format!("{pct}%") } else { format!("{pct}% · {sz}") }
+        }
+        Some(s) if s.state == 0 => "baixando…".into(),
+        Some(s) if s.state == 1 => "pausado".into(),
+        Some(s) if s.state == 2 => "concluido".into(),
+        Some(_) => "interrompido".into(),
+        None => String::new(),
+    }
 }
 
 // ---------------------------------------------------------------- ajustes
@@ -114,7 +174,35 @@ pub struct Settings {
     pub restore_session: bool,
     pub do_not_track: bool,
     pub block_popups: bool,
+    #[serde(default)]
+    pub win_x: i32,
+    #[serde(default)]
+    pub win_y: i32,
+    #[serde(default)]
+    pub win_w: i32,
+    #[serde(default)]
+    pub win_h: i32,
+    #[serde(default)]
+    pub win_max: bool,
+    #[serde(default = "default_search")]
+    pub search_engine: String,
+    #[serde(default = "yes")]
+    pub show_favbar: bool,
+    #[serde(default)]
+    pub theme: i32, // 0=sistema, 1=claro, 2=escuro
+    #[serde(default = "default_zoom")]
+    pub zoom_default: f64,
+    #[serde(default = "yes")]
+    pub adblock: bool,
+    #[serde(default)]
+    pub adblock_off: Vec<String>,
+    #[serde(default)]
+    pub downloads_dir: String,
 }
+
+fn default_search() -> String { "https://www.google.com/search?q={q}".into() }
+fn default_zoom() -> f64 { 1.0 }
+fn yes() -> bool { true }
 
 impl Default for Settings {
     fn default() -> Self {
@@ -123,6 +211,18 @@ impl Default for Settings {
             restore_session: true,
             do_not_track: false,
             block_popups: false,
+            win_x: 0,
+            win_y: 0,
+            win_w: 0,
+            win_h: 0,
+            win_max: false,
+            search_engine: default_search(),
+            show_favbar: true,
+            theme: 0,
+            zoom_default: 1.0,
+            adblock: true,
+            adblock_off: Vec::new(),
+            downloads_dir: String::new(),
         }
     }
 }

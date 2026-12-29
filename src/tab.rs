@@ -5,15 +5,21 @@ use std::ffi::c_void;
 use webview2_com::take_pwstr;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    ContentLoadingEventHandler, CreateCoreWebView2ControllerCompletedHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    ContentLoadingEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CoreWebView2EnvironmentOptions,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, HistoryChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, IUnknown, PCWSTR, BOOL, PWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::adblock;
 use crate::store;
 use crate::wide;
 
@@ -249,6 +255,51 @@ impl Browser {
 
         wire_events(&webview, id, bptr);
 
+        // atalhos de navegador: teclas com Ctrl apertadas com a pagina em foco
+        // chegam aqui; repassamos para a janela principal via mensagem.
+        {
+            let hwnd2 = hwnd;
+            let h = AcceleratorKeyPressedEventHandler::create(Box::new(
+                move |_c: Option<ICoreWebView2Controller>, args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
+                    let Some(a) = args else { return Ok(()) };
+                    unsafe {
+                        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                        let _ = a.KeyEventKind(&mut kind);
+                        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN { return Ok(()); }
+                        let mut vk = 0u32;
+                        let _ = a.VirtualKey(&mut vk);
+                        let vk16 = vk as u16;
+                        let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
+                            || (GetKeyState(VK_LCONTROL.0 as i32) as u16 & 0x8000) != 0
+                            || (GetKeyState(VK_RCONTROL.0 as i32) as u16 & 0x8000) != 0;
+                        let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
+                            || (GetKeyState(VK_LSHIFT.0 as i32) as u16 & 0x8000) != 0
+                            || (GetKeyState(VK_RSHIFT.0 as i32) as u16 & 0x8000) != 0;
+                        if !ctrl { return Ok(()); }
+                        let ours = matches!(vk16,
+                            x if x == VK_T.0 as u16 || x == VK_W.0 as u16 || x == VK_L.0 as u16
+                                || x == VK_R.0 as u16 || x == VK_D.0 as u16 || x == VK_H.0 as u16
+                                || x == VK_J.0 as u16 || x == VK_F.0 as u16
+                                || x == VK_ADD.0 as u16 || x == VK_SUBTRACT.0 as u16
+                                || x == VK_OEM_PLUS.0 as u16 || x == VK_OEM_MINUS.0 as u16
+                                || x == VK_OEM_4.0 as u16
+                                || x == (b'=' as u16) || x == (b'-' as u16) || x == (b'0' as u16))
+                            || (shift && vk16 == VK_N.0 as u16);
+                        if ours {
+                            let _ = a.SetHandled(true);
+                            let mut mods = 1u8;
+                            if shift { mods |= 2; }
+                            let _ = PostMessageW(Some(hwnd2), crate::WM_VZ_HOTKEY, WPARAM(vk as usize), LPARAM(mods as isize));
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            let mut tok = 0i64;
+            let _ = unsafe { ctl.add_AcceleratorKeyPressed(&h, &mut tok) };
+            std::mem::forget(h);
+        }
+
         let _ = unsafe { ctl.SetIsVisible(is_active) };
         let r = self.content_rect();
         let _ = unsafe { ctl.SetBounds(r) };
@@ -256,9 +307,31 @@ impl Browser {
         if let Ok(settings) = unsafe { webview.Settings() } {
             let _ = unsafe { settings.SetIsStatusBarEnabled(false) };
             let _ = unsafe { settings.SetAreDevToolsEnabled(true) };
-            let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(true) };
+            let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(false) };
             let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(true) };
             let _ = unsafe { settings.SetAreHostObjectsAllowed(false) };
+        }
+
+        // zoom padrao das configuracoes
+        let z0 = self.settings.zoom_default.clamp(0.25, 5.0);
+        if (z0 - 1.0).abs() > 0.001 {
+            let _ = unsafe { ctl.SetZoomFactor(z0) };
+        }
+
+        // CSS cosmetico do escudo: esconde espacos de anuncio que sobram
+        let css = if self.settings.adblock { adblock::cosmetic_script() } else { String::new() };
+        if !css.is_empty() {
+            let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                |_r: windows::core::Result<()>, _id: String| Ok(()),
+            ));
+            let wv_js = wide(&css);
+            let _ = unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wv_js.as_ptr()), &h) };
+            std::mem::forget(h);
+        }
+
+        // escudo: bloqueia pedido de rede de anuncio antes de baixar
+        if self.settings.adblock {
+            wire_adblock(&webview, id, bptr);
         }
 
         let target = if self.tabs[idx].url.is_empty() {
@@ -302,10 +375,8 @@ impl Browser {
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else { return };
         self.tabs.remove(pos);
         if self.tabs.is_empty() {
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                    Some(self.hwnd), crate::WM_VZ_CLOSE_TAB, windows::Win32::Foundation::WPARAM(usize::MAX), windows::Win32::Foundation::LPARAM(0));
-            }
+            // fechar a ultima aba abre uma aba nova em vez de quebrar a janela
+            self.open_tab("", false);
             return;
         }
         if self.active >= self.tabs.len() {
@@ -375,12 +446,18 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         std::mem::forget(h);
     }
 
-    // NavigationCompleted -> url/titulo/nav state + historico
+    // NavigationCompleted -> url/titulo/nav state + historico + pagina de erro
     {
         let h = NavigationCompletedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
-            let _ = args;
             let b = unsafe { &mut *(bptr as *mut Browser) };
             if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+                let mut failed = false;
+                if let Some(a) = &args {
+                    let mut ok = BOOL(0);
+                    if unsafe { a.IsSuccess(&mut ok) }.is_ok() {
+                        failed = !ok.as_bool();
+                    }
+                }
                 if let Some(w) = &wv {
                     let mut sp = PWSTR::null();
                     if unsafe { w.Source(&mut sp) }.is_ok() {
@@ -399,10 +476,25 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                         if !tt.is_empty() { t.title = tt.clone(); }
                     }
                 }
+                // site nao carregou: mostra pagina de erro propria (nunca tela branca)
+                if failed {
+                    let bad = t.url.clone();
+                    if !bad.is_empty() && !bad.starts_with("data:") && !bad.starts_with("about:") {
+                        if let Some(w) = &wv {
+                            let ep = error_page_url(&bad);
+                            let v = wide(&ep);
+                            let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+                        }
+                        t.title = "Pagina nao encontrada".into();
+                    }
+                }
                 t.loading = false;
                 let title = t.title.clone();
                 let url = t.url.clone();
-                store::add_history(&url, &title);
+                let is_private = t.private;
+                if !is_private {
+                    store::add_history(&url, &title);
+                }
             }
             crate::refresh_chrome(b);
             Ok(())
@@ -478,7 +570,8 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
             if block {
                 let _ = unsafe { a.SetHandled(true) };
             } else if !url.is_empty() {
-                crate::post_open_tab(b.hwnd, &url, false);
+                let priv_ = b.tabs.iter().find(|t| t.id == id).map(|t| t.private).unwrap_or(false);
+                crate::post_open_tab(b.hwnd, &url, priv_);
                 let _ = unsafe { a.SetHandled(true) };
             }
             Ok(())
@@ -516,7 +609,43 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 let v = wide(&dstr);
                 let _ = unsafe { a.SetResultFilePath(PCWSTR(v.as_ptr())) };
                 let _ = unsafe { a.SetHandled(true) };
-                store::add_download(&dstr, &uri);
+                // aba anonima baixa o arquivo mas nao entra na lista de downloads
+                let is_private = unsafe { (*(bptr as *mut Browser)).tabs.iter().find(|t| t.id == id).map(|t| t.private).unwrap_or(false) };
+                if !is_private {
+                    store::add_download(&dstr, &uri);
+                }
+
+                // progresso ao vivo: atualiza a lista de downloads
+                {
+                    let path2 = dstr.clone();
+                    let update = |o: &ICoreWebView2DownloadOperation, p: &str| {
+                        unsafe {
+                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                            let _ = o.State(&mut st);
+                            let mut rec = 0i64;
+                            let _ = o.BytesReceived(&mut rec);
+                            let mut tot = 0i64;
+                            let _ = o.TotalBytesToReceive(&mut tot);
+                            let code = match st {
+                                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => 2,
+                                COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => 1,
+                                _ => 0,
+                            };
+                            store::dl_set(p, rec, tot, code);
+                        }
+                    };
+                    let op2 = op.clone();
+                    let h2 = StateChangedEventHandler::create(Box::new(move |o: Option<ICoreWebView2DownloadOperation>, _a: Option<IUnknown>| {
+                        if let Some(op) = o { update(&op, &path2); }
+                        let _ = &op2;
+                        Ok(())
+                    }));
+                    let mut tok2 = reg_token();
+                    let _ = unsafe { op.add_StateChanged(&h2, &mut tok2) };
+                    std::mem::forget(h2);
+                    dl_register_op(&dstr, &op);
+                    update(&op, &dstr);
+                }
             }
             Ok(())
         }));
@@ -524,6 +653,75 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         let _ = unsafe { wv4.add_DownloadStarting(&h, &mut tok) };
         std::mem::forget(h);
     }
+}
+
+/// Pagina de erro apresentavel em data: URL (sem depender do site).
+fn error_page_url(bad: &str) -> String {
+    let enc = |s: &str| -> String {
+        s.bytes().map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        }).collect()
+    };
+    let html = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><title>Site nao abriu</title>\
+<style>body{{font-family:'Segoe UI',sans-serif;background:#f4f6f8;color:#1b2430;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}\
+.c{{text-align:center;max-width:420px}}h1{{font-size:20px}}p{{color:#666f7d;font-size:14px}}\
+button{{font-size:14px;padding:10px 22px;border:0;border-radius:20px;background:#2e6be6;color:#fff;cursor:pointer;margin:6px}}\
+button.alt{{background:#e4e9ef;color:#1b2430}}</style></head><body><div class='c'>\
+<h1>Esta pagina nao abriu</h1><p>O endereco pode estar errado ou voce pode estar sem internet.</p>\
+<p style='word-break:break-all;font-size:12px;color:#999'>{}</p>\
+<button onclick=\"location.href=decodeURIComponent('{}')\">Tentar de novo</button>\
+<button class='alt' onclick=\"history.back()\">Voltar</button></div></body></html>",
+        bad.replace('<', "&lt;"), enc(bad)
+    );
+    format!("data:text/html;charset=utf-8,{}", enc(&html))
+}
+
+/// Escudo: filtra pedidos de rede da aba e bloqueia anuncios/rastreadores.
+fn wire_adblock(webview: &ICoreWebView2, id: usize, bptr: usize) {
+    let h = WebResourceRequestedEventHandler::create(Box::new(
+        move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2WebResourceRequestedEventArgs>| {
+            let Some(a) = args else { return Ok(()) };
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            let page = b.tabs.iter().find(|t| t.id == id).map(|t| t.url.clone()).unwrap_or_default();
+            if let Ok(req) = unsafe { a.Request() } {
+                let mut up = PWSTR::null();
+                if unsafe { req.Uri(&mut up) }.is_ok() {
+                    let url = take_pwstr(up);
+                    if adblock::should_block(&url, &page) {
+                        if let Some(resp) = adblock::empty_response(&b.env) {
+                            let _ = unsafe { a.SetResponse(&resp) };
+                            adblock::record_block(id);
+                            crate::refresh_chrome(b);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    ));
+    let mut tok = reg_token();
+    let _ = unsafe { webview.add_WebResourceRequested(&h, &mut tok) };
+    std::mem::forget(h);
+}
+
+/// Operacoes de download vivas nesta sessao (mesma thread da UI).
+thread_local! {
+    static DLOPS: std::cell::RefCell<std::collections::HashMap<String, ICoreWebView2DownloadOperation>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn dl_register_op(path: &str, op: &ICoreWebView2DownloadOperation) {
+    DLOPS.with(|m| { m.borrow_mut().insert(path.to_string(), op.clone()); });
+}
+
+pub fn dl_op(path: &str) -> Option<ICoreWebView2DownloadOperation> {
+    DLOPS.with(|m| m.borrow().get(path).cloned())
+}
+
+pub fn dl_forget(path: &str) {
+    DLOPS.with(|m| { m.borrow_mut().remove(path); });
 }
 
 fn suggested_name(uri: &str, content_disposition: &str) -> String {
