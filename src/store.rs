@@ -140,6 +140,12 @@ pub fn dl_get(path: &str) -> Option<DlState> {
     dl_map().as_ref().and_then(|m| m.get(path).copied())
 }
 
+/// Quantos downloads estao em andamento agora (state 0 = in progress).
+/// Usado pela atualizacao automatica para nao fechar no meio de um download.
+pub fn dl_active_count() -> usize {
+    dl_map().as_ref().map(|m| m.values().filter(|s| s.state == 0).count()).unwrap_or(0)
+}
+
 pub fn clear_downloads() {
     let _ = fs::remove_file(data_dir().join("downloads.json"));
     if let Some(m) = dl_map().as_mut() { m.clear(); }

@@ -148,6 +148,26 @@ fn get_bytes(url: &str, extra_headers: Option<&str>, max: usize) -> Result<Vec<u
     Ok(out)
 }
 
+fn content_length(h: *mut core::ffi::c_void) -> Option<u64> {
+    unsafe {
+        let mut buf = [0u16; 64];
+        let mut sz = (buf.len() * 2) as u32;
+        let ok = WinHttpQueryHeaders(
+            h,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr().cast()),
+            &mut sz,
+            std::ptr::null_mut(),
+        );
+        if ok.is_err() || sz < 4 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf[..(sz as usize / 2).saturating_sub(1)]);
+        s.trim().parse().ok()
+    }
+}
+
 fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
     let session = http_session();
     if session.is_null() {
@@ -177,6 +197,7 @@ fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
         }
         return Err(format!("HTTP {status}"));
     }
+    let expected = content_length(h);
     let mut f = std::fs::File::create(dest).map_err(|e| e.to_string())?;
     use std::io::Write;
     let r = read_all(h, usize::MAX, |chunk| f.write_all(chunk).map_err(|e| e.to_string()));
@@ -184,7 +205,18 @@ fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
         let _ = WinHttpCloseHandle(h);
         let _ = WinHttpCloseHandle(session);
     }
-    r
+    r?;
+    // confere se o instalador baixou inteiro antes de instalar
+    let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        return Err("instalador vazio".into());
+    }
+    if let Some(e) = expected {
+        if size != e {
+            return Err(format!("instalador incompleto ({size}/{e} bytes)"));
+        }
+    }
+    Ok(())
 }
 
 /// GET simples reutilizavel (adblock, sugestoes etc). Devolve o corpo.
@@ -212,19 +244,41 @@ fn is_newer(a: &str, b: &str) -> bool {
     false
 }
 
-/// Roda em thread separada: checa release nova, baixa e instala em silencio.
-pub fn check_and_update() {
+/// Instalador baixado e verificado, esperando a janela principal fechar
+/// com sessao salva antes de rodar. A thread de update nao tem acesso ao
+/// Browser, entao ela so avisa a UI pelo WM_VZ_UPDATE.
+static PENDING: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+pub fn take_pending() -> Option<std::path::PathBuf> {
+    PENDING.lock().ok()?.take()
+}
+
+fn note_err(e: &str) {
+    // so registra quando o erro muda: offline nao pode encher o log
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    if let Ok(mut g) = LAST.lock() {
+        if g.as_deref() == Some(e) {
+            return;
+        }
+        *g = Some(e.to_string());
+    }
+    crate::log_error(&format!("update: {e}"));
+}
+
+/// Roda em thread separada: checa release nova, baixa, verifica e avisa a
+/// janela principal para salvar a sessao e instalar em silencio.
+pub fn check_and_update(hwnd: isize) {
     let raw = match get_bytes(API_URL, Some("User-Agent: VelozBrowser\r\nAccept: application/vnd.github+json\r\n"), 1 << 20) {
         Ok(r) => r,
         Err(e) => {
             if e != "HTTP 404" && e != "HTTP 403" {
-                crate::log_error(&format!("update check: {e}"));
+                note_err(&e);
             }
             return;
         }
     };
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) else {
-        crate::log_error("update: JSON invalido");
+        note_err("JSON invalido");
         return;
     };
     let tag = json["tag_name"].as_str().unwrap_or("");
@@ -251,14 +305,28 @@ pub fn check_and_update() {
     let tmp = std::env::temp_dir().join(format!("VelozBrowser-Setup-{version}.exe"));
     match download_file(&url, &tmp) {
         Ok(()) => {
-            // o instalador mata o app, copia e reabre sozinho (entrada [Run]
-            // postinstall do Inno, sem skipifsilent) — sair ja
-            let exe = tmp.to_string_lossy().to_string();
-            let _ = std::process::Command::new(&exe)
-                .args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"])
-                .spawn();
-            std::process::exit(0);
+            // espera downloads em andamento terminarem antes de fechar;
+            // teto de 20 min para um download travado nao bloquear sempre
+            let mut waited = 0u32;
+            while crate::store::dl_active_count() > 0 && waited < 600 {
+                if waited == 0 {
+                    crate::log_error("update: aguardando downloads em andamento");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                waited += 1;
+            }
+            if waited >= 600 {
+                crate::log_error("update: download ativo ha mais de 20min, atualizando mesmo assim");
+            }
+            if let Ok(mut g) = PENDING.lock() {
+                *g = Some(tmp);
+            }
+            unsafe {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                let _ = PostMessageW(Some(HWND(hwnd as *mut core::ffi::c_void)), crate::WM_VZ_UPDATE, windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0));
+            }
         }
-        Err(e) => crate::log_error(&format!("update download: {e}")),
+        Err(e) => note_err(&format!("download: {e}")),
     }
 }

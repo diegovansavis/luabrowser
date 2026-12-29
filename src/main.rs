@@ -36,6 +36,7 @@ pub const WM_VZ_HIDE_SUG: u32 = WM_APP + 6;
 pub const WM_VZ_SUGNAV: u32 = WM_APP + 7;
 pub const WM_VZ_SUGENTER: u32 = WM_APP + 8;
 pub const WM_VZ_MENUCMD: u32 = WM_APP + 9;
+pub const WM_VZ_UPDATE: u32 = WM_APP + 10;
 
 const TAB_H: i32 = 40;
 const TOOL_H: i32 = 50;
@@ -2880,6 +2881,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+        WM_VZ_UPDATE => {
+            // instalador novo ja baixado e verificado: salva a sessao,
+            // roda o setup em silencio e sai — o pos-install reabre o app
+            if let Some(p) = update::take_pending() {
+                if let Some(bp) = browser_ptr(hwnd) {
+                    (*bp).shutdown();
+                }
+                let _ = std::process::Command::new(&p)
+                    .args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"])
+                    .spawn();
+                std::process::exit(0);
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             if let Some(p) = browser_ptr(hwnd) {
                 (*p).shutdown();
@@ -3030,10 +3045,15 @@ fn main() {
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
 
-        // update automatico em background (thread separada)
-        std::thread::spawn(|| {
+        // update automatico em background: confere ao abrir e depois a
+        // cada 5 min enquanto o navegador estiver aberto
+        let hwnd_bg = hwnd.0 as isize;
+        std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(20));
-            update::check_and_update();
+            loop {
+                update::check_and_update(hwnd_bg);
+                std::thread::sleep(std::time::Duration::from_secs(300));
+            }
         });
 
         // loop de mensagens
