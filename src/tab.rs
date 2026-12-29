@@ -324,8 +324,9 @@ impl Browser {
             let _ = unsafe { ctl.SetZoomFactor(z0) };
         }
 
-        // CSS cosmetico do escudo: esconde espacos de anuncio que sobram
-        let css = if self.settings.adblock { adblock::cosmetic_script() } else { String::new() };
+        // escudo: CSS cosmetico das listas + script anti-anuncio do YouTube
+        // (limpa campos de ads das respostas da API e varre o DOM)
+        let css = if self.settings.adblock { adblock::page_script() } else { String::new() };
         if !css.is_empty() {
             let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
                 |_r: windows::core::Result<()>, _id: String| Ok(()),
@@ -340,8 +341,9 @@ impl Browser {
             wire_adblock(&webview, id, bptr);
         }
 
+        // aba sem URL = pagina de nova guia propria do VelozBrowser
         let target = if self.tabs[idx].url.is_empty() {
-            normalize_url(&self.settings.home)
+            self.newtab_url()
         } else {
             self.tabs[idx].url.clone()
         };
@@ -356,6 +358,12 @@ impl Browser {
     /// Retangulo de conteudo (abaixo do chrome) em coordenadas do cliente.
     pub fn content_rect(&self) -> RECT {
         crate::content_rect(self.hwnd)
+    }
+
+    /// Pagina de nova guia propria: data: URL com busca e favoritos.
+    /// O marcador VZ_NTP permite reconhecer a pagina nos eventos.
+    pub fn newtab_url(&self) -> String {
+        newtab_html(&self.settings, &self.favs)
     }
 
     pub fn activate(&mut self, idx: usize) {
@@ -396,7 +404,8 @@ impl Browser {
         if self.settings.restore_session {
             // abas anonimas nunca entram na sessao
             let tabs: Vec<store::SessionTab> = self.tabs.iter().filter(|t| !t.private).map(|t| store::SessionTab {
-                url: if t.url.is_empty() { self.settings.home.clone() } else { t.url.clone() },
+                // url vazia = nova guia; restaura como nova guia, nao como home
+                url: t.url.clone(),
                 title: t.title.clone(),
             }).collect();
             store::save_session(&tabs);
@@ -470,7 +479,13 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                     if unsafe { w.Source(&mut sp) }.is_ok() {
                         let s = take_pwstr(sp);
                         if !s.is_empty() && s != "about:blank" {
-                            t.url = s;
+                            // paginas internas em data:: nova guia fica "sem url"
+                            // e a de erro mantem o endereco que falhou
+                            if s.contains("VZ_NTP") {
+                                t.url = String::new();
+                            } else if !s.contains("VZ_ERR") {
+                                t.url = s;
+                            }
                         }
                     }
                     let mut cb = BOOL(0);
@@ -662,6 +677,79 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
     }
 }
 
+fn pct_enc(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}
+
+fn html_esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Pagina de nova guia: logo, busca em destaque e favoritos em mosaico.
+/// Identidade propria do VelozBrowser; tema segue a configuracao.
+fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
+    let dark = crate::theme_dark();
+    let (bg, card, text, dim, accent, field, border) = if dark {
+        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#FFB99D", "#161B26", "#2A3346")
+    } else {
+        ("#F2F5FB", "#FFFFFF", "#1F2433", "#5B6478", "#3D63F2", "#FFFFFF", "#D5DCEA")
+    };
+    let engine = if settings.search_engine.contains("{q}") {
+        settings.search_engine.clone()
+    } else {
+        "https://www.google.com/search?q={q}".to_string()
+    };
+    let engine_js = serde_json::to_string(&engine).unwrap_or_else(|_| "\"https://www.google.com/search?q={q}\"".into());
+    let mut tiles = String::new();
+    for f in favs.iter().take(8) {
+        let letter = f.title.chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
+        tiles.push_str(&format!(
+            "<a class='tile' href='{}'><span class='av'>{}</span><span class='nm'>{}</span></a>",
+            html_esc(&f.url), html_esc(&letter.to_string()), html_esc(&f.title)
+        ));
+    }
+    let tiles_html = if tiles.is_empty() {
+        "<p class='hint'>Seus favoritos aparecem aqui. Toque na estrela da barra de endereço para salvar um site.</p>".to_string()
+    } else {
+        format!("<div class='grid'>{tiles}</div>")
+    };
+    let html = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><title>Nova guia</title>\
+<!--VZ_NTP-->\
+<style>\
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:{bg};color:{text};font-family:'Segoe UI',system-ui,sans-serif}}\
+.logo{{width:64px;height:64px;border-radius:18px;background:linear-gradient(135deg,{accent},#7C5CFF);display:flex;align-items:center;justify-content:center;color:#fff;font-size:34px;font-weight:700;box-shadow:0 8px 24px rgba(61,99,242,.35);margin-bottom:14px}}\
+h1{{font-size:22px;font-weight:600;margin:0 0 4px}}.sub{{color:{dim};font-size:13px;margin-bottom:34px}}\
+.sbox{{display:flex;align-items:center;width:min(560px,86vw);height:52px;background:{field};border:1px solid {border};border-radius:26px;padding:0 8px 0 20px;box-shadow:0 4px 18px rgba(20,30,60,.08)}}\
+.sbox input{{flex:1;border:0;outline:0;background:transparent;color:{text};font-size:15px;font-family:inherit}}\
+.sbox button{{width:38px;height:38px;border:0;border-radius:50%;background:{accent};color:#fff;font-size:17px;cursor:pointer}}\
+.grid{{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-top:44px;max-width:640px}}\
+.tile{{display:flex;flex-direction:column;align-items:center;width:92px;text-decoration:none;color:{text}}}\
+.av{{width:46px;height:46px;border-radius:12px;background:{card};border:1px solid {border};display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:600;color:{accent};margin-bottom:8px}}\
+.nm{{font-size:12px;color:{dim};max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}\
+.hint{{color:{dim};font-size:13px;max-width:380px;text-align:center;line-height:1.5}}\
+.foot{{position:fixed;bottom:14px;font-size:11px;color:{dim}}}\
+</style></head><body><div class='logo'>V</div><h1>VelozBrowser</h1>\
+<div class='sub'>Busca ou digite um endereço na barra acima</div>\
+<form class='sbox' id='f'><input id='q' placeholder='Pesquisar ou digitar endereço' autocomplete='off' spellcheck='false' autofocus><button type='submit'>→</button></form>\
+{tiles_html}<div class='foot'>Escudo de anúncios ativo · Nada de rastreador à toa</div>\
+<script>\
+document.getElementById('f').addEventListener('submit',function(e){{e.preventDefault();\
+var q=document.getElementById('q').value.trim();if(!q)return;\
+var eng={engine_js};var url=eng.indexOf('{{q}}')>-1?eng.split('{{q}}').join(encodeURIComponent(q)):eng+'?q='+encodeURIComponent(q);\
+location.href=url;}});\
+var h=new Date().getHours();var g=document.querySelector('.sub');\
+if(g)g.textContent=(h<12?'Bom dia':h<18?'Boa tarde':'Boa noite')+' — digite na barra acima ou pesquise aqui';\
+</script></body></html>",
+        bg=bg, card=card, text=text, dim=dim, accent=accent, field=field, border=border,
+        engine_js=engine_js, tiles_html=tiles_html
+    );
+    format!("data:text/html;charset=utf-8,{}", pct_enc(&html))
+}
+
 /// Pagina de erro apresentavel em data: URL (sem depender do site).
 fn error_page_url(bad: &str) -> String {
     let enc = |s: &str| -> String {
@@ -670,17 +758,31 @@ fn error_page_url(bad: &str) -> String {
             _ => format!("%{b:02X}"),
         }).collect()
     };
+    let dark = crate::theme_dark();
+    let (bg, card, fg, dim, accent, accent2) = if dark {
+        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#FFB99D", "#B18CFF")
+    } else {
+        ("#F2F5FB", "#FFFFFF", "#1F2433", "#5B6478", "#3D63F2", "#7C5CFF")
+    };
     let html = format!(
         "<!doctype html><html><head><meta charset='utf-8'><title>Site nao abriu</title>\
-<style>body{{font-family:'Segoe UI',sans-serif;background:#f4f6f8;color:#1b2430;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}\
-.c{{text-align:center;max-width:420px}}h1{{font-size:20px}}p{{color:#666f7d;font-size:14px}}\
-button{{font-size:14px;padding:10px 22px;border:0;border-radius:20px;background:#2e6be6;color:#fff;cursor:pointer;margin:6px}}\
-button.alt{{background:#e4e9ef;color:#1b2430}}</style></head><body><div class='c'>\
+<!--VZ_ERR-->\
+<style>\
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:{bg};color:{fg};font-family:'Segoe UI',system-ui,sans-serif}}\
+.c{{text-align:center;max-width:440px;padding:32px}}\
+.mark{{width:56px;height:56px;border-radius:16px;background:linear-gradient(135deg,{accent},{accent2});display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:28px;font-weight:700;margin-bottom:18px}}\
+h1{{font-size:20px;font-weight:600;margin:0 0 8px}}p{{color:{dim};font-size:14px;line-height:1.55;margin:0 0 6px}}\
+.url{{word-break:break-all;font-size:12px;color:{dim};margin:14px 0 22px;opacity:.75}}\
+.row{{display:flex;gap:10px;justify-content:center}}\
+button{{font-size:14px;font-weight:600;padding:11px 24px;border:0;border-radius:22px;cursor:pointer}}\
+button.go{{background:{accent};color:#fff}}button.alt{{background:{card};color:{fg};border:1px solid {dim}}}\
+</style></head><body><div class='c'><div class='mark'>!</div>\
 <h1>Esta pagina nao abriu</h1><p>O endereco pode estar errado ou voce pode estar sem internet.</p>\
-<p style='word-break:break-all;font-size:12px;color:#999'>{}</p>\
-<button onclick=\"location.href=decodeURIComponent('{}')\">Tentar de novo</button>\
-<button class='alt' onclick=\"history.back()\">Voltar</button></div></body></html>",
-        bad.replace('<', "&lt;"), enc(bad)
+<p class='url'>{}</p>\
+<div class='row'><button class='go' onclick=\"location.href=decodeURIComponent('{}')\">Tentar de novo</button>\
+<button class='alt' onclick=\"history.back()\">Voltar</button></div></div></body></html>",
+        bad.replace('<', "&lt;"), enc(bad),
+        bg = bg, fg = fg, dim = dim, card = card, accent = accent, accent2 = accent2
     );
     format!("data:text/html;charset=utf-8,{}", enc(&html))
 }
