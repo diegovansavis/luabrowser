@@ -188,6 +188,12 @@ impl Browser {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.spawn_controller(id);
+        // so a aba ativa fica visivel (spawn_controller nao esconde as outras)
+        for (i, t) in self.tabs.iter().enumerate() {
+            if let Some(c) = &t.controller {
+                let _ = unsafe { c.SetIsVisible(i == self.active) };
+            }
+        }
         crate::refresh_chrome(self);
     }
 
@@ -388,7 +394,8 @@ impl Browser {
     /// Fecha tudo e salva sessao. Chamado no WM_CLOSE/WM_DESTROY.
     pub fn shutdown(&mut self) {
         if self.settings.restore_session {
-            let tabs: Vec<store::SessionTab> = self.tabs.iter().map(|t| store::SessionTab {
+            // abas anonimas nunca entram na sessao
+            let tabs: Vec<store::SessionTab> = self.tabs.iter().filter(|t| !t.private).map(|t| store::SessionTab {
                 url: if t.url.is_empty() { self.settings.home.clone() } else { t.url.clone() },
                 title: t.title.clone(),
             }).collect();

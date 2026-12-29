@@ -32,6 +32,10 @@ struct Lists {
     except: HashSet<String>,
     /// trechos literais de regras com curinga (ja sem || e ^)
     wild: Vec<String>,
+    /// regras ||host/caminho: padrao completo casado na URL (nunca so o host)
+    paths: Vec<String>,
+    /// excecoes @@||host/caminho
+    except_paths: Vec<String>,
     /// seletor css por host da pagina (cosmetico)
     cosmetic: HashMap<String, Vec<String>>,
     /// sites onde o escudo esta desligado manualmente
@@ -105,9 +109,37 @@ pub fn load_off_sites() {
     }
 }
 
+/// Regras proprias do VelozBrowser para endpoints de anuncio do YouTube
+/// que as listas abertas nao cobrem com regras de caminho simples.
+const YT_EXTRA: &str = "\
+||youtube.com/pagead/
+||youtube.com/api/stats/ads
+||youtube.com/api/stats/atr
+||youtube.com/api/stats/qoe
+||youtube.com/api/stats/watchtime
+||youtube.com/api/stats/playback
+||youtube.com/api/stats/perf
+||youtube.com/api/stats/ad
+||youtube.com/ptracking
+||youtube.com/error_204
+||youtube.com/gen_204
+||youtube.com/get_endscreen
+||youtube.com/get_midroll_
+||youtube.com/annotations_invideo
+||youtube.com/api/stats/bulle
+";
+
+fn ensure_builtin_lists() {
+    let p = lists_dir().join("veloz_extra.txt");
+    if !p.exists() {
+        let _ = std::fs::write(&p, YT_EXTRA);
+    }
+}
+
 /// Chamado uma vez no inicio: carrega listas do disco e agenda atualizacao.
 pub fn init() {
     load_off_sites();
+    ensure_builtin_lists();
     load_lists_from_disk();
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(15));
@@ -120,6 +152,8 @@ fn load_lists_from_disk() {
     let mut hosts = HashSet::new();
     let mut except = HashSet::new();
     let mut wild = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    let mut except_paths: Vec<String> = Vec::new();
     let mut cosmetic: HashMap<String, Vec<String>> = HashMap::new();
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let p = entry.path();
@@ -128,13 +162,15 @@ fn load_lists_from_disk() {
         }
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         for line in text.lines() {
-            parse_rule(line, &mut hosts, &mut except, &mut wild, &mut cosmetic);
+            parse_rule(line, &mut hosts, &mut except, &mut wild, &mut paths, &mut except_paths, &mut cosmetic);
         }
     }
     let mut l = lock().lock().unwrap();
     l.hosts = hosts;
     l.except = except;
     l.wild = wild;
+    l.paths = paths;
+    l.except_paths = except_paths;
     l.cosmetic = cosmetic;
 }
 
@@ -170,7 +206,7 @@ pub fn update_lists() {
 }
 
 /// Interpreta uma linha de lista estilo Adblock Plus.
-fn parse_rule(line: &str, hosts: &mut HashSet<String>, except: &mut HashSet<String>, wild: &mut Vec<String>, cosmetic: &mut HashMap<String, Vec<String>>) {
+fn parse_rule(line: &str, hosts: &mut HashSet<String>, except: &mut HashSet<String>, wild: &mut Vec<String>, paths: &mut Vec<String>, except_paths: &mut Vec<String>, cosmetic: &mut HashMap<String, Vec<String>>) {
     let line = line.trim();
     if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
         return;
@@ -189,30 +225,42 @@ fn parse_rule(line: &str, hosts: &mut HashSet<String>, except: &mut HashSet<Stri
     if line.contains("#@#") || line.contains("#$#") {
         return; // excecao cosmetica: ignora por seguranca
     }
-    // so regras de rede ||host^ (com ou sem opcoes $...)
-    let body = if let Some(stripped) = line.strip_prefix("@@") {
-        // excecao
-        if let Some(rest) = stripped.strip_prefix("||") {
-            let host = rest.split(['^', '$', '/']).next().unwrap_or("");
-            let h = norm_host(host);
-            if !h.is_empty() {
-                except.insert(if h.starts_with('.') { h } else { format!(".{h}") });
+    // so regras de rede ||padrao (com ou sem opcoes $...)
+    let (is_except, body) = if let Some(stripped) = line.strip_prefix("@@") {
+        (true, stripped)
+    } else {
+        (false, line)
+    };
+    let Some(rest) = body.strip_prefix("||") else {
+        // regras genericas de caminho (ex.: /ads/*, banner.js) viram curinga
+        if !is_except && !line.contains(' ') && (line.starts_with('/') || line.contains('*')) {
+            let segs: Vec<String> = line.split(['*', '?', '^']).filter(|s| s.len() >= 4).map(|s| s.to_lowercase()).collect();
+            if segs.len() >= 1 {
+                wild.push(segs.join(" "));
             }
         }
         return;
-    } else if let Some(rest) = line.strip_prefix("||") {
-        rest
-    } else {
-        return;
     };
-    // corta opcoes e path
-    let pat = body.split('$').next().unwrap_or(body);
-    let pat = pat.split('/').next().unwrap_or(pat).trim_end_matches('^');
+    // corta opcoes e normaliza o padrao
+    let pat = rest.split('$').next().unwrap_or(rest).trim().trim_end_matches('^');
     if pat.is_empty() {
         return;
     }
+    // regra com caminho: guarda o padrao completo para casar na URL inteira.
+    // NUNCA reduzir para o host puro — ||youtube.com/pagead/ nao pode
+    // bloquear youtube.com todo.
+    if pat.contains('/') {
+        let p = pat
+            .strip_prefix("http://").or_else(|| pat.strip_prefix("https://")).unwrap_or(pat)
+            .to_lowercase();
+        let p = p.trim_start_matches('.').to_string();
+        if p.len() >= 8 {
+            if is_except { except_paths.push(p); } else { paths.push(p); }
+        }
+        return;
+    }
     if pat.contains('*') || pat.contains('?') {
-        // curinga: guarda os trechos literais
+        // curinga so no host: guarda os trechos literais
         let segs: Vec<String> = pat.split(['*', '?']).filter(|s| s.len() >= 3).map(|s| s.to_lowercase()).collect();
         if !segs.is_empty() {
             wild.push(segs.join(" "));
@@ -221,7 +269,8 @@ fn parse_rule(line: &str, hosts: &mut HashSet<String>, except: &mut HashSet<Stri
     }
     let h = norm_host(pat);
     if !h.is_empty() {
-        hosts.insert(format!(".{h}"));
+        let key = if h.starts_with('.') { h } else { format!(".{h}") };
+        if is_except { except.insert(key); } else { hosts.insert(key); }
     }
 }
 
@@ -235,19 +284,39 @@ fn host_match(host: &str, set: &HashSet<String>) -> bool {
     false
 }
 
+/// Todos os pedacos literais do padrao aparecem na url, em ordem.
+/// `*` e `?` separam pedacos; `^` ja foi removido no parse.
+fn ordered_contains(hay: &str, needle: &str) -> bool {
+    let mut pos = 0usize;
+    for seg in needle.split(['*', '?']).filter(|s| !s.is_empty()) {
+        match hay.get(pos..).and_then(|h| h.find(seg)) {
+            Some(i) => pos += i + seg.len(),
+            None => return false,
+        }
+    }
+    true
+}
+
 /// Verdadeiro se a URL do recurso deve ser bloqueada.
 pub fn should_block(url: &str, page_url: &str) -> bool {
     if url.starts_with("data:") || url.starts_with("blob:") || url.starts_with("about:") {
         return false;
     }
     let l = lock().lock().unwrap();
-    if l.hosts.is_empty() && l.wild.is_empty() {
+    if l.hosts.is_empty() && l.wild.is_empty() && l.paths.is_empty() {
         return false;
     }
     // site com escudo desligado: nada bloqueia (usa o lock ja tomado, sem site_off)
     let page_host = norm_host(&host_of(page_url));
     if l.off_sites.contains(&page_host) {
         return false;
+    }
+    let low = url.to_lowercase();
+    // excecoes de caminho valem para qualquer host do padrao
+    for e in &l.except_paths {
+        if ordered_contains(&low, e) {
+            return false;
+        }
     }
     let host = host_of(url);
     if host.is_empty() {
@@ -259,7 +328,12 @@ pub fn should_block(url: &str, page_url: &str) -> bool {
     if host_match(&host, &l.hosts) {
         return true;
     }
-    let low = url.to_lowercase();
+    // regras com caminho: casam no padrao completo da url
+    for p in &l.paths {
+        if ordered_contains(&low, p) {
+            return true;
+        }
+    }
     for w in &l.wild {
         // w guarda trechos separados por espaco: todos precisam aparecer na url
         if w.split(' ').all(|seg| low.contains(seg)) {

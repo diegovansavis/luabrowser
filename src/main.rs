@@ -1393,6 +1393,20 @@ fn subclass_edit(edit: HWND) {
 unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_KEYDOWN {
         let vk = wp.0 as u16;
+        // repassa Ctrl+tecla para a janela principal (atalhos do navegador
+        // funcionam mesmo com o foco na barra de endereco)
+        let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
+            || (GetKeyState(VK_LCONTROL.0 as i32) as u16 & 0x8000) != 0
+            || (GetKeyState(VK_RCONTROL.0 as i32) as u16 & 0x8000) != 0;
+        if ctrl {
+            let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
+                || (GetKeyState(VK_LSHIFT.0 as i32) as u16 & 0x8000) != 0
+                || (GetKeyState(VK_RSHIFT.0 as i32) as u16 & 0x8000) != 0;
+            let parent = GetAncestor(hwnd, GA_PARENT);
+            let mut mods = 1u8;
+            if shift { mods |= 2; }
+            let _ = PostMessageW(Some(parent), WM_VZ_HOTKEY, WPARAM(vk as usize), LPARAM(mods as isize));
+        }
         if vk == VK_RETURN.0 || vk == VK_ESCAPE.0 {
             let parent = GetAncestor(hwnd, GA_PARENT);
             let _ = PostMessageW(Some(parent), WM_VZ_HIDE_SUG, WPARAM(0), LPARAM(0));
