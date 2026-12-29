@@ -26,9 +26,10 @@ Navegador leve e rápido para Windows, baseado em **Chromium** (motor WebView2 d
 
 O VelozBrowser bloqueia anúncios e rastreadores com listas abertas mantidas pela comunidade, atualizadas sozinhas — inclusive a maior parte dos anúncios do YouTube antes, durante e ao lado do vídeo, sem quebrar o player. **Nenhum bloqueador garante 100% para sempre**, porque o YouTube muda a forma de exibir anúncios com frequência; por isso as listas andam sozinhas e a regra pode ser ajustada sem versão nova do programa. Se um anúncio escapar ou um site quebrar, o escudo desliga o bloqueio só naquele site em um clique e lembra a escolha.
 
-## Instalador
+## Instalador e Atualização
 
-Inno Setup, por usuário (não pede administrador): instala em `%LOCALAPPDATA%\Programs\VelozBrowser`, com atalho em Programas e (opcional) área de trabalho. Release automática no GitHub a cada versão nova no `Cargo.toml`.
+- **Instalador pequeno** (Inno Setup, por usuário, sem pedir administrador): compilado uma vez só, baixa a versão mais nova direto do GitHub na hora de instalar (com conferência de tamanho e SHA-256) e instala em `%LOCALAPPDATA%\Programs\VelozBrowser`, com atalho em Programas e (opcional) área de trabalho.
+- **Atualização automática delta**: ao abrir e enquanto o navegador está aberto, puxa do GitHub somente os arquivos novos ou alterados, instala em silêncio e reabre sozinho na versão nova preservando abas, favoritos, histórico e configurações.
 
 ## Requisitos
 

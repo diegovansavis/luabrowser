@@ -8,6 +8,7 @@ mod update;
 mod log;
 mod adblock;
 mod favicon;
+mod sha256;
 
 use tab::Browser;
 use webview2_com::ClearBrowsingDataCompletedHandler;
@@ -2923,15 +2924,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_VZ_UPDATE => {
-            // instalador novo ja baixado e verificado: salva a sessao,
-            // roda o setup em silencio e sai — o pos-install reabre o app
-            if let Some(p) = update::take_pending() {
+            // arquivos alterados ja baixados e conferidos (tamanho + SHA-256):
+            // salva a sessao, aplica a troca em silêncio e reabre na versão nova
+            if let Some(staged) = update::take_staged() {
                 if let Some(bp) = browser_ptr(hwnd) {
                     (*bp).shutdown();
                 }
-                let _ = std::process::Command::new(&p)
-                    .args(["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"])
-                    .spawn();
+                update::spawn_apply_and_restart(staged);
                 std::process::exit(0);
             }
             LRESULT(0)

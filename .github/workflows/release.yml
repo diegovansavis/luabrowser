@@ -1,9 +1,5 @@
 name: Publicar release
 
-# Ao subir uma versao nova (mudar version no Cargo.toml e dar push na main),
-# este fluxo compila o navegador, gera o instalador Inno Setup e cria a release
-# v<versao> com o asset VelozBrowser-Setup-<versao>.exe, que e o que o update
-# automatico do VelozBrowser procura. Se a release da versao ja existir, nao faz nada.
 on:
   push:
     branches: [main]
@@ -72,22 +68,34 @@ jobs:
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build falhou ($LASTEXITCODE)" }
 
-      - name: Copiar WebView2Loader.dll
+      - name: Preparar arquivos e manifest.json
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
         run: |
+          $ver = "${{ steps.ver.outputs.version }}"
           $wv2 = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter 'WebView2Loader.dll' |
               Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
           if (-not $wv2) { throw 'WebView2Loader.dll nao encontrado no cargo registry' }
-          Copy-Item $wv2.FullName 'target\release\WebView2Loader.dll'
           New-Item -ItemType Directory -Force 'Installer\publish' | Out-Null
           Copy-Item 'target\release\velozbrowser.exe' 'Installer\publish\velozbrowser.exe' -Force
-          Copy-Item 'target\release\WebView2Loader.dll' 'Installer\publish\WebView2Loader.dll' -Force
+          Copy-Item $wv2.FullName 'Installer\publish\WebView2Loader.dll' -Force
 
-      - name: Gerar instalador (Inno Setup)
+          $baseUrl = "https://github.com/diegovansavis/velozbrowser/releases/download/v$ver"
+          $files = @()
+          foreach ($name in @('velozbrowser.exe', 'WebView2Loader.dll')) {
+            $p = "Installer\publish\$name"
+            $sz = (Get-Item $p).Length
+            $hash = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+            $files += [ordered]@{ name = $name; size = $sz; sha256 = $hash; url = "$baseUrl/$name" }
+          }
+          $manifest = [ordered]@{ version = $ver; exe = 'velozbrowser.exe'; files = $files }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content 'Installer\publish\manifest.json' -Encoding UTF8
+
+      - name: Gerar instalador pequeno (Inno Setup)
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
         run: |
+          $ver = "${{ steps.ver.outputs.version }}"
           $iscc = @(
             'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
             'C:\Program Files\Inno Setup 6\ISCC.exe'
@@ -96,11 +104,11 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
-          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" Installer\VelozBrowser.iss
+          & $iscc "/DMyAppVersion=$ver" Installer\VelozBrowser.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
-          $setup = "Installer\Output\VelozBrowser-Setup-${{ steps.ver.outputs.version }}.exe"
-          if (-not (Test-Path $setup)) { throw "Instalador nao gerado: $setup" }
-          Write-Host "Instalador gerado: $setup"
+          $setupVer = "Installer\Output\VelozBrowser-Setup-$ver.exe"
+          if (-not (Test-Path $setupVer)) { throw "Instalador nao gerado: $setupVer" }
+          Copy-Item $setupVer "Installer\Output\VelozBrowser-Setup.exe" -Force
 
       - name: Criar release no GitHub
         if: steps.check.outputs.exists == 'false'
@@ -113,6 +121,11 @@ jobs:
           if (-not (Test-Path $notes)) {
             "VelozBrowser $ver" | Set-Content $notes -Encoding UTF8
           }
-          gh release create "v$ver" "Installer\Output\VelozBrowser-Setup-$ver.exe" `
+          gh release create "v$ver" `
+            "Installer\Output\VelozBrowser-Setup.exe" `
+            "Installer\Output\VelozBrowser-Setup-$ver.exe" `
+            "Installer\publish\velozbrowser.exe" `
+            "Installer\publish\WebView2Loader.dll" `
+            "Installer\publish\manifest.json" `
             --title "VelozBrowser $ver" --notes-file $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create falhou ($LASTEXITCODE)" }
