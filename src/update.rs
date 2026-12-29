@@ -267,7 +267,11 @@ pub fn check_and_update() {
             std::thread::sleep(std::time::Duration::from_secs(2));
             if let Ok(exe_path) = std::env::current_exe() {
                 for _ in 0..5 {
-                    if std::process::Command::new(&exe_path).spawn().is_ok() {
+                    if std::process::Command::new(&exe_path)
+                        .arg("--vz-reopen")
+                        .spawn()
+                        .is_ok()
+                    {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_secs(2));
