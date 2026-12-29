@@ -1,0 +1,236 @@
+//! Favicon das abas: pede ao WebView2 (ICoreWebView2_15::GetFavicon),
+//! guarda o PNG em cache por origem e converte para HBITMAP via WIC.
+//! Sites sem icone caem no avatar de inicial desenhado pelo chrome.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{take_pwstr, GetFaviconCompletedHandler};
+use windows::core::{Interface, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{IStream, STATFLAG_NONAME};
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+
+struct Entry {
+    png: Vec<u8>,
+    bmp: Option<usize>, // HBITMAP guardado como usize (HBITMAP nao e Send)
+}
+
+static CACHE: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
+static INFLIGHT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn cache() -> std::sync::MutexGuard<'static, Option<HashMap<String, Entry>>> {
+    CACHE.lock().unwrap()
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.split('@').next_back().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    host.trim_start_matches("www.").to_lowercase()
+}
+
+/// Chave do cache: esquema + host, para nao misturar http/https.
+fn full_origin(url: &str) -> String {
+    let scheme = if url.starts_with("https://") { "https" } else { "http" };
+    format!("{scheme}://{}", host_of(url))
+}
+
+/// Pede o favicon ao WebView2 se ainda nao temos (ou se `force`).
+/// O evento FaviconChanged chama com force=true para pegar troca de icone.
+pub fn request(wv: &ICoreWebView2, hwnd: HWND, force: bool) {
+    let mut sup = PWSTR::null();
+    let url = if unsafe { wv.Source(&mut sup) }.is_ok() { take_pwstr(sup) } else { return };
+    if url.is_empty() || url.starts_with("data:") || url.starts_with("about:") || url.starts_with("chrome:") {
+        return;
+    }
+    let key = full_origin(&url);
+    {
+        let c = cache();
+        if !force && c.as_ref().map(|m| m.contains_key(&key)).unwrap_or(false) {
+            return;
+        }
+    }
+    {
+        let mut g = INFLIGHT.lock().unwrap();
+        let s = g.get_or_insert_with(HashSet::new);
+        if !s.insert(key.clone()) {
+            return; // ja tem um pedido voando para esta origem
+        }
+    }
+    let Ok(wv15) = wv.cast::<ICoreWebView2_15>() else {
+        if let Some(s) = INFLIGHT.lock().unwrap().as_mut() { s.remove(&key); }
+        return;
+    };
+    let key2 = key.clone();
+    let h = GetFaviconCompletedHandler::create(Box::new(move |res: windows::core::Result<()>, stream: Option<IStream>| {
+        if let Some(s) = INFLIGHT.lock().unwrap().as_mut() { s.remove(&key2.clone()); }
+        if res.is_ok() {
+            if let Some(st) = stream {
+                if let Some(png) = read_stream_all(&st) {
+                    if !png.is_empty() && png.len() < (1 << 20) {
+                        let mut g = cache();
+                        let m = g.get_or_insert_with(HashMap::new);
+                        if let Some(old) = m.get(&key2).and_then(|e| e.bmp) {
+                            unsafe { let _ = DeleteObject(HBITMAP(old as *mut c_void).into()); }
+                        }
+                        m.insert(key2.clone(), Entry { png, bmp: None });
+                        drop(g);
+                        unsafe { let _ = InvalidateRect(Some(hwnd), None, true); }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }));
+    let _ = unsafe { wv15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &h) };
+    std::mem::forget(h);
+}
+
+/// Le um IStream COM ate o fim (favicons sao pequenos).
+fn read_stream_all(st: &IStream) -> Option<Vec<u8>> {
+    unsafe {
+        let mut stat = windows::Win32::System::Com::STATSTG::default();
+        let _ = st.Stat(&mut stat, STATFLAG_NONAME);
+        let mut out = Vec::with_capacity(stat.cbSize.min(1 << 20) as usize);
+        let mut buf = [0u8; 8192];
+        loop {
+            let mut got = 0u32;
+            if st.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut got)).is_err() {
+                return None;
+            }
+            if got == 0 { break; }
+            out.extend_from_slice(&buf[..got as usize]);
+            if out.len() > (1 << 20) { return None; }
+        }
+        Some(out)
+    }
+}
+
+/// PNG guardado para a origem do url (para a pagina de nova guia).
+pub fn png_for(url: &str) -> Option<Vec<u8>> {
+    let key = full_origin(url);
+    cache().as_ref()?.get(&key).map(|e| e.png.clone())
+}
+
+/// HBITMAP do favicon, decodificado uma vez via WIC e guardado no cache.
+pub fn bitmap_for(url: &str) -> Option<HBITMAP> {
+    let key = full_origin(url);
+    let png = {
+        let c = cache();
+        let e = c.as_ref()?.get(&key)?;
+        if let Some(b) = e.bmp { return Some(HBITMAP(b as *mut c_void)); }
+        e.png.clone()
+    };
+    let bmp = unsafe { png_to_hbitmap(&png)? };
+    let mut c = cache();
+    if let Some(e) = c.as_mut().and_then(|m| m.get_mut(&key)) {
+        e.bmp = Some(bmp.0 as usize);
+    }
+    Some(bmp)
+}
+
+/// Desenha o favicon (ou nada se nao houver) em (x,y) com `size` px.
+/// Retorna true se desenhou — o chamador cai no avatar de inicial.
+pub unsafe fn draw(hdc: HDC, url: &str, x: i32, y: i32, size: i32) -> bool {
+    let Some(bmp) = bitmap_for(url) else { return false };
+    let hdc_mem = CreateCompatibleDC(Some(hdc));
+    if hdc_mem.is_invalid() { return false; }
+    let old = SelectObject(hdc_mem, bmp.into());
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let ok = AlphaBlend(hdc, x, y, size, size, hdc_mem, 0, 0, size, size, blend).as_bool();
+    let _ = SelectObject(hdc_mem, old);
+    let _ = DeleteDC(hdc_mem);
+    ok
+}
+
+/// Copia os bytes do PNG para um HGLOBAL e devolve um IStream COM.
+fn mem_stream(png: &[u8]) -> Option<IStream> {
+    unsafe {
+        let hg = GlobalAlloc(GHND, png.len().max(1)).ok()?;
+        let p = GlobalLock(hg);
+        if p.is_null() {
+            let _ = windows::Win32::Foundation::GlobalFree(Some(hg));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(png.as_ptr(), p as *mut u8, png.len());
+        let _ = GlobalUnlock(hg);
+        CreateStreamOnHGlobal(hg, true).ok()
+    }
+}
+
+/// PNG -> HBITMAP via WIC (decoder PNG do Windows, sem dependencia).
+unsafe fn png_to_hbitmap(png: &[u8]) -> Option<HBITMAP> {
+    use windows::Win32::Graphics::Imaging::*;
+    let st: IStream = mem_stream(png)?;
+    let fac: IWICImagingFactory = windows::Win32::System::Com::CoCreateInstance(
+        &CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_ALL,
+    ).ok()?;
+    let dec = fac
+        .CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+        .ok()?;
+    let frame = dec.GetFrame(0).ok()?;
+    let mut w = 0u32;
+    let mut h = 0u32;
+    frame.GetSize(&mut w, &mut h).ok()?;
+    if w == 0 || h == 0 || w > 512 || h > 512 { return None; }
+    let conv = fac.CreateFormatConverter().ok()?;
+    let src: IWICBitmapSource = frame.cast().ok()?;
+    conv.Initialize(
+        &src,
+        &GUID_WICPixelFormat32bppPBGRA,
+        WICBitmapDitherTypeNone,
+        None,
+        0.0,
+        WICBitmapPaletteTypeCustom,
+    ).ok()?;
+    let stride = (w * 4) as usize;
+    let mut px = vec![0u8; stride * h as usize];
+    conv.CopyPixels(std::ptr::null(), stride as u32, &mut px).ok()?;
+
+    // DIB section 32bpp top-down: linha 0 no topo, igual ao buffer WIC
+    let screen = GetDC(None);
+    if screen.is_invalid() { return None; }
+    let mut bi = BITMAPINFO::default();
+    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = w as i32;
+    bi.bmiHeader.biHeight = -(h as i32);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB.0;
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let bmp = CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    let _ = ReleaseDC(None, screen);
+    if bmp.is_invalid() || bits.is_null() { return None; }
+    std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
+    Some(bmp)
+}
+
+/// Data URI PNG para embutir na pagina de nova guia.
+pub fn data_uri_for(url: &str) -> Option<String> {
+    let png = png_for(url)?;
+    Some(format!("data:image/png;base64,{}", b64(&png)))
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
+    for c in data.chunks(3) {
+        let b0 = c[0] as u32;
+        let b1 = *c.get(1).unwrap_or(&0) as u32;
+        let b2 = *c.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}

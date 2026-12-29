@@ -7,6 +7,7 @@ mod tab;
 mod update;
 mod log;
 mod adblock;
+mod favicon;
 
 use tab::Browser;
 use webview2_com::ClearBrowsingDataCompletedHandler;
@@ -102,8 +103,28 @@ pub struct Theme {
 }
 
 /// Verdadeiro se o Windows esta em tema escuro (para o tema "sistema").
+/// Fonte oficial: AppsUseLightTheme do Personalize (0 = escuro). A
+/// luminancia do GetSysColor era heuristica e errava — era a causa da
+/// barra clara com a pagina escura.
 pub fn system_dark() -> bool {
     unsafe {
+        use windows::Win32::System::Registry::*;
+        let key = wide("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let mut val: u32 = 1;
+        let mut sz = std::mem::size_of::<u32>() as u32;
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut val as *mut u32).cast()),
+            Some(&mut sz),
+        );
+        if r.is_ok() {
+            return val == 0;
+        }
+        // fallback: luminancia do sistema
         use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW};
         let c = GetSysColor(COLOR_WINDOW);
         let r = (c & 0xFF) as i32;
@@ -731,17 +752,20 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 round_fill(hdc, rr(r.left + 5, r.top + 8, 3, r.bottom - r.top - 16), 2, pb);
                 let _ = DeleteObject(pb.into());
             }
-            // avatar do site: quadrado arredondado com a inicial
+            // avatar do site: favicon real; sem icone, quadrado com inicial
             let av_x = r.left + 13;
             let av_y = (r.top + r.bottom) / 2;
-            let av_br = CreateSolidBrush(if active { pal.accent } else { pal.hover });
-            round_fill(hdc, rr(av_x - 8, av_y - 8, 16, 16), 5, av_br);
-            let _ = DeleteObject(av_br.into());
-            let initial = t.url
-                .trim_start_matches("https://").trim_start_matches("http://")
-                .split('/').next().unwrap_or("")
-                .chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
-            txt(hdc, &initial.to_string(), rr(av_x - 8, av_y - 9, 16, 18), if active { COLORREF(0x00FFFFFF) } else { pal.accent }, 10, true, true);
+            let drew = unsafe { crate::favicon::draw(hdc, &t.url, av_x - 8, av_y - 8, 16) };
+            if !drew {
+                let av_br = CreateSolidBrush(if active { pal.accent } else { pal.hover });
+                round_fill(hdc, rr(av_x - 8, av_y - 8, 16, 16), 5, av_br);
+                let _ = DeleteObject(av_br.into());
+                let initial = t.url
+                    .trim_start_matches("https://").trim_start_matches("http://")
+                    .split('/').next().unwrap_or("")
+                    .chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
+                txt(hdc, &initial.to_string(), rr(av_x - 8, av_y - 9, 16, 18), if active { COLORREF(0x00FFFFFF) } else { pal.accent }, 10, true, true);
+            }
             // titulo
             let title = if t.private { format!("Anon · {}", t.title) } else { t.title.clone() };
             let orig_len = title.len();
@@ -885,9 +909,12 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 round_fill(hdc, *r, 13, br);
                 let _ = DeleteObject(br.into());
                 if let Some(f) = b.favs.get(*fi) {
-                    let av = CreateSolidBrush(pal.accent);
-                    ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 4, 4, av);
-                    let _ = DeleteObject(av.into());
+                    let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) };
+                    if !drew {
+                        let av = CreateSolidBrush(pal.accent);
+                        ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 4, 4, av);
+                        let _ = DeleteObject(av.into());
+                    }
                     let mut tr = RECT { left: r.left + 26, top: r.top, right: r.right - 8, bottom: r.bottom };
                     let old = set_font(hdc, font_f);
                     let _ = SetBkMode(hdc, TRANSPARENT);
@@ -2584,7 +2611,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     || (GetKeyState(VK_RSHIFT.0 as i32) as u16 & 0x8000) != 0 { mods |= 2; }
                 handle_hotkey(hwnd, &mut *p, vk, mods);
             }
-            LRESULT(0)
+            // sempre repassa: Alt+F4, F10 e outros syskeys dependem do
+            // DefWindowProc para gerar SC_CLOSE/SC_KEYMENU — engolir aqui
+            // era o que impedia o Alt+F4 de fechar a janela
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_VZ_HOTKEY => {
             // veio do AcceleratorKeyPressed do WebView2 (foco dentro da pagina)
@@ -2630,21 +2660,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
-            // lembra tamanho e posicao ao fechar/mover
+            // lembra tamanho e posicao ao fechar/mover.
+            // GetWindowPlacement devolve a posicao normal em coordenadas
+            // de tela — nunca converter com ScreenToClient (o retangulo da
+            // janela nao e um ponto de cliente).
             if let Some(p) = browser_ptr(hwnd) {
                 unsafe {
-                    let mut wr = RECT::default();
-                    let _ = GetWindowRect(hwnd, &mut wr);
-                    let mut wp2 = POINT { x: wr.left, y: wr.top };
-                    let mut ws = POINT { x: wr.right - wr.left, y: wr.bottom - wr.top };
-                    let _ = ScreenToClient(hwnd, &mut wp2);
-                    let _ = ScreenToClient(hwnd, &mut ws);
-                    (*p).settings.win_x = wp2.x;
-                    (*p).settings.win_y = wp2.y;
-                    (*p).settings.win_w = ws.x;
-                    (*p).settings.win_h = ws.y;
-                    (*p).settings.win_max = IsZoomed(hwnd).as_bool();
-                    store::save_settings(&(*p).settings);
+                    let mut wpl = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    if GetWindowPlacement(hwnd, &mut wpl).is_ok() {
+                        let r = wpl.rcNormalPosition;
+                        (*p).settings.win_x = r.left;
+                        (*p).settings.win_y = r.top;
+                        (*p).settings.win_w = r.right - r.left;
+                        (*p).settings.win_h = r.bottom - r.top;
+                        (*p).settings.win_max = wpl.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+                        store::save_settings(&(*p).settings);
+                    }
                 }
             }
             LRESULT(0)
@@ -2881,6 +2912,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            // tema do Windows mudou (claro/escuro ou cores): repinta o
+            // chrome inteiro na hora quando o tema configurado e "sistema"
+            if let Some(p) = browser_ptr(hwnd) {
+                if (*p).settings.theme == 0 {
+                    let _ = InvalidateRect(Some(hwnd), None, true);
+                }
+            }
+            LRESULT(0)
+        }
         WM_VZ_UPDATE => {
             // instalador novo ja baixado e verificado: salva a sessao,
             // roda o setup em silencio e sai — o pos-install reabre o app
@@ -2911,6 +2952,53 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 // ---------------------------------------------------------------- main
+
+// ---------------------------------------------------------------- janela
+
+/// Retangulo salvo so vale se tamanho minimo ok e a janela aparece o
+/// suficiente na area util de um monitor — e nunca com o topo acima da
+/// tela (o que esconderia a barra de titulo e os botoes da janela).
+fn restored_window_rect(s: &store::Settings) -> Option<(i32, i32, i32, i32)> {
+    if s.win_w < MIN_W || s.win_h < MIN_H {
+        return None;
+    }
+    unsafe {
+        let wr = RECT { left: s.win_x, top: s.win_y, right: s.win_x + s.win_w, bottom: s.win_y + s.win_h };
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromRect(&wr, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return None;
+        }
+        let ix1 = wr.left.max(mi.rcWork.left);
+        let iy1 = wr.top.max(mi.rcWork.top);
+        let ix2 = wr.right.min(mi.rcWork.right);
+        let iy2 = wr.bottom.min(mi.rcWork.bottom);
+        let vis_w = (ix2 - ix1).max(0);
+        let vis_h = (iy2 - iy1).max(0);
+        // pelo menos 60% da janela visivel e o topo nunca acima da area
+        // util (senão a barra de titulo e os botoes ficam fora da tela)
+        let total = (wr.right - wr.left) * (wr.bottom - wr.top);
+        if vis_w * vis_h * 5 < total * 3 { return None; }
+        if wr.top < mi.rcWork.top { return None; }
+        Some((wr.left, wr.top, s.win_w, s.win_h))
+    }
+}
+
+/// Abertura padrao: 1280x800 centralizado na area util do monitor
+/// principal (ou o monitor com o mouse, o que estiver mais perto).
+fn default_window_rect() -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let w = 1280.min(mi.rcWork.right - mi.rcWork.left - 40);
+            let h = 800.min(mi.rcWork.bottom - mi.rcWork.top - 40);
+            let x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+            let y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+            return (x, y, w, h);
+        }
+    }
+    (CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800)
+}
 
 fn main() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -2955,13 +3043,11 @@ fn main() {
         }
 
         let title = wide("VelozBrowser");
-        // restaura tamanho/posicao salvos (se validos)
+        // restaura tamanho/posicao salvos (se validos e ainda visiveis).
+        // Se a posicao gravada nao aparece direito em nenhum monitor
+        // (tela desconectada, valor antigo corrompido), abre centralizado.
         let saved = store::load_settings();
-        let (x, y, w0, h0) = if saved.win_w >= MIN_W && saved.win_h >= MIN_H {
-            (saved.win_x, saved.win_y, saved.win_w, saved.win_h)
-        } else {
-            (CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800)
-        };
+        let (x, y, w0, h0) = restored_window_rect(&saved).unwrap_or_else(default_window_rect);
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_APPWINDOW.0), cls, PCWSTR(title.as_ptr()),
             WS_OVERLAPPEDWINDOW,

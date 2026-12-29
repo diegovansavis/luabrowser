@@ -9,7 +9,8 @@ use webview2_com::{
     ContentLoadingEventHandler,
     CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CoreWebView2EnvironmentOptions,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, HistoryChangedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
+    HistoryChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler,
@@ -17,7 +18,7 @@ use webview2_com::{
 use windows::core::{Interface, IUnknown, PCWSTR, BOOL, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, PostMessageW, WM_CLOSE};
 
 use crate::adblock;
 use crate::store;
@@ -281,6 +282,14 @@ impl Browser {
                         let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
                             || (GetKeyState(VK_LSHIFT.0 as i32) as u16 & 0x8000) != 0
                             || (GetKeyState(VK_RSHIFT.0 as i32) as u16 & 0x8000) != 0;
+                        let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+                        if vk16 == VK_F4.0 as u16 && alt {
+                            // Alt+F4 com foco dentro da pagina: fecha a janela
+                            // de verdade (sessao salva no WM_CLOSE)
+                            let _ = a.SetHandled(true);
+                            let _ = PostMessageW(Some(hwnd2), WM_CLOSE, WPARAM(0), LPARAM(0));
+                            return Ok(());
+                        }
                         if !ctrl { return Ok(()); }
                         let ours = matches!(vk16,
                             x if x == VK_T.0 as u16 || x == VK_W.0 as u16 || x == VK_L.0 as u16
@@ -401,6 +410,23 @@ impl Browser {
 
     /// Fecha tudo e salva sessao. Chamado no WM_CLOSE/WM_DESTROY.
     pub fn shutdown(&mut self) {
+        // tamanho/posicao/maximizado: fechar sem ter movido a janela
+        // nao dispara WM_EXITSIZEMOVE, entao guarda aqui tambem
+        unsafe {
+            let mut wpl = windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT {
+                length: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(self.hwnd, &mut wpl).is_ok() {
+                let r = wpl.rcNormalPosition;
+                self.settings.win_x = r.left;
+                self.settings.win_y = r.top;
+                self.settings.win_w = r.right - r.left;
+                self.settings.win_h = r.bottom - r.top;
+                self.settings.win_max = wpl.showCmd == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED.0 as u32;
+                store::save_settings(&self.settings);
+            }
+        }
         if self.settings.restore_session {
             // abas anonimas nunca entram na sessao
             let tabs: Vec<store::SessionTab> = self.tabs.iter().filter(|t| !t.private).map(|t| store::SessionTab {
@@ -675,6 +701,24 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         let _ = unsafe { wv4.add_DownloadStarting(&h, &mut tok) };
         std::mem::forget(h);
     }
+
+    // favicon: pede ao WebView2 quando a pagina define/troca o icone;
+    // a chegada do PNG repinta o chrome e a aba mostra o icone real
+    {
+        let hwnd = unsafe { (*(bptr as *mut Browser)).hwnd };
+        if let Ok(wv15) = webview.cast::<ICoreWebView2_15>() {
+            let h = FaviconChangedEventHandler::create(Box::new(move |s: Option<ICoreWebView2>, _a: Option<IUnknown>| {
+                if let Some(w) = s {
+                    crate::favicon::request(&w, hwnd, true);
+                }
+                Ok(())
+            }));
+            let mut tok = reg_token();
+            let _ = unsafe { wv15.add_FaviconChanged(&h, &mut tok) };
+            std::mem::forget(h);
+        }
+        crate::favicon::request(webview, hwnd, false);
+    }
 }
 
 fn pct_enc(s: &str) -> String {
@@ -706,9 +750,14 @@ fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
     let mut tiles = String::new();
     for f in favs.iter().take(8) {
         let letter = f.title.chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
+        let inner = if let Some(uri) = crate::favicon::data_uri_for(&f.url) {
+            format!("<img src='{uri}' style='width:26px;height:26px;object-fit:contain'>")
+        } else {
+            html_esc(&letter.to_string())
+        };
         tiles.push_str(&format!(
             "<a class='tile' href='{}'><span class='av'>{}</span><span class='nm'>{}</span></a>",
-            html_esc(&f.url), html_esc(&letter.to_string()), html_esc(&f.title)
+            html_esc(&f.url), inner, html_esc(&f.title)
         ));
     }
     let tiles_html = if tiles.is_empty() {
