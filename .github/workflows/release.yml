@@ -58,6 +58,15 @@ jobs:
           & $bash -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc"
           if ($LASTEXITCODE -ne 0) { throw "pacman falhou ($LASTEXITCODE)" }
 
+      - name: Restaurar icone Lua Browser
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          foreach ($name in @('app.ico', 'app.png')) {
+            $b64 = Get-Content "Assets\$name.b64" -Raw
+            [IO.File]::WriteAllBytes("Assets\$name", [Convert]::FromBase64String($b64))
+          }
+
       - name: Compilar release
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
@@ -65,6 +74,8 @@ jobs:
           $msys = 'C:\tools\msys64\ucrt64\bin'
           if (-not (Test-Path $msys)) { $msys = 'C:\msys64\ucrt64\bin' }
           $env:PATH = "$msys;$env:PATH"
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo test falhou ($LASTEXITCODE)" }
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo build falhou ($LASTEXITCODE)" }
 
@@ -80,7 +91,7 @@ jobs:
           Copy-Item 'target\release\velozbrowser.exe' 'Installer\publish\velozbrowser.exe' -Force
           Copy-Item $wv2.FullName 'Installer\publish\WebView2Loader.dll' -Force
 
-          $baseUrl = "https://github.com/diegovansavis/velozbrowser/releases/download/v$ver"
+          $baseUrl = "https://github.com/${{ github.repository }}/releases/download/v$ver"
           $files = @()
           foreach ($name in @('velozbrowser.exe', 'WebView2Loader.dll')) {
             $p = "Installer\publish\$name"
@@ -88,7 +99,12 @@ jobs:
             $hash = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
             $files += [ordered]@{ name = $name; size = $sz; sha256 = $hash; url = "$baseUrl/$name" }
           }
-          $manifest = [ordered]@{ version = $ver; exe = 'velozbrowser.exe'; files = $files }
+          $notes = ''
+          if (Test-Path 'Installer\release-notes.md') {
+            $notes = (Get-Content 'Installer\release-notes.md' -Raw -Encoding UTF8).Trim()
+          }
+          if (-not $notes) { throw 'release-notes.md vazio: o aviso de atualizacao precisa das notas numeradas' }
+          $manifest = [ordered]@{ version = $ver; exe = 'velozbrowser.exe'; notes = $notes; files = $files }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content 'Installer\publish\manifest.json' -Encoding UTF8
 
       - name: Gerar instalador pequeno (Inno Setup)
@@ -108,7 +124,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
           $setupVer = "Installer\Output\VelozBrowser-Setup-$ver.exe"
           if (-not (Test-Path $setupVer)) { throw "Instalador nao gerado: $setupVer" }
-          Copy-Item $setupVer "Installer\Output\VelozBrowser-Setup.exe" -Force
+          Copy-Item $setupVer "Installer\Output\LuaBrowser-Setup.exe" -Force
+          Copy-Item $setupVer "Installer\Output\LuaBrowser-Setup-$ver.exe" -Force
 
       - name: Criar release no GitHub
         if: steps.check.outputs.exists == 'false'
@@ -119,13 +136,13 @@ jobs:
           $ver = "${{ steps.ver.outputs.version }}"
           $notes = 'Installer/release-notes.md'
           if (-not (Test-Path $notes)) {
-            "VelozBrowser $ver" | Set-Content $notes -Encoding UTF8
+            "Lua Browser $ver" | Set-Content $notes -Encoding UTF8
           }
           gh release create "v$ver" `
-            "Installer\Output\VelozBrowser-Setup.exe" `
-            "Installer\Output\VelozBrowser-Setup-$ver.exe" `
+            "Installer\Output\LuaBrowser-Setup.exe" `
+            "Installer\Output\LuaBrowser-Setup-$ver.exe" `
             "Installer\publish\velozbrowser.exe" `
             "Installer\publish\WebView2Loader.dll" `
             "Installer\publish\manifest.json" `
-            --title "VelozBrowser $ver" --notes-file $notes
+            --title "Lua Browser $ver" --notes-file $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create falhou ($LASTEXITCODE)" }
