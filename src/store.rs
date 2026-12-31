@@ -312,8 +312,24 @@ pub struct ImportResult { pub favorites: usize, pub history: usize, pub search_e
 
 fn env_path(name:&str)->PathBuf{PathBuf::from(std::env::var(name).unwrap_or_default())}
 fn profile_dirs(base:&PathBuf)->Vec<PathBuf>{
-    let mut v=Vec::new(); let d=base.join("Default"); if d.is_dir(){v.push(d);}
-    if let Ok(rd)=fs::read_dir(base){let mut ps:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()&&p.file_name().map(|n|n.to_string_lossy().starts_with("Profile ")).unwrap_or(false)).collect();ps.sort();v.extend(ps);}
+    // Nao confiar so em "Default"/"Profile N": perfil do Chrome pode ter
+    // outro nome de pasta. Vale qualquer pasta imediata com Bookmarks,
+    // mais as listadas no "Local State" (profile.info_cache).
+    let mut v:Vec<PathBuf>=Vec::new();
+    let mut push=|d:PathBuf,v:&mut Vec<PathBuf>|{if d.is_dir()&&!v.contains(&d){v.push(d);}};
+    push(base.join("Default"),&mut v);
+    if let Ok(text)=fs::read_to_string(base.join("Local State")){
+        if let Ok(j)=serde_json::from_str::<serde_json::Value>(&text){
+            if let Some(cache)=j.pointer("/profile/info_cache").and_then(|x|x.as_object()){
+                let mut names:Vec<_>=cache.keys().cloned().collect();names.sort();
+                for n in names{push(base.join(n),&mut v);}
+            }
+        }
+    }
+    if let Ok(rd)=fs::read_dir(base){
+        let mut ps:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()&&p.join("Bookmarks").is_file()).collect();
+        ps.sort();for d in ps{push(d,&mut v);}
+    }
     v
 }
 fn chromium_source(id:&str,name:&str,base:PathBuf)->Option<ImportSource>{
@@ -351,11 +367,14 @@ fn ie_favorites(dir:&PathBuf)->Vec<Favorite>{
 }
 pub fn detect_import_sources_in(local:&PathBuf,roaming:&PathBuf,user:&PathBuf)->Vec<ImportSource>{
     let mut out=Vec::new();
-    for (id,name,rel) in [
-        ("chrome","Google Chrome",vec!["Google","Chrome","User Data"]),
-        ("edge","Microsoft Edge",vec!["Microsoft","Edge","User Data"]),
-        ("brave","Brave",vec!["BraveSoftware","Brave-Browser","User Data"]),
-    ]{let mut base=local.clone();for r in rel{base.push(r);}if let Some(s)=chromium_source(id,name,base){out.push(s);}}
+    for (id,name,rels) in [
+        ("chrome","Google Chrome",vec![vec!["Google","Chrome","User Data"],vec!["Google","Chrome Beta","User Data"],vec!["Google","Chrome SxS","User Data"],vec!["Chromium","User Data"]]),
+        ("edge","Microsoft Edge",vec![vec!["Microsoft","Edge","User Data"],vec!["Microsoft","Edge Beta","User Data"]]),
+        ("brave","Brave",vec![vec!["BraveSoftware","Brave-Browser","User Data"],vec!["BraveSoftware","Brave-Browser-Beta","User Data"]]),
+    ]{let mut best:Option<ImportSource>=None;
+      for rel in rels{let mut base=local.clone();for r in rel{base.push(r);}
+        if let Some(s)=chromium_source(id,name,base){if best.as_ref().map(|b|s.favorite_count>b.favorite_count).unwrap_or(true){best=Some(s);}}}
+      if let Some(s)=best{out.push(s);}}
     out.extend(firefox_sources(roaming));
     let fav=user.join("Favorites");
     if fav.is_dir(){let count=ie_favorites(&fav).len();if count>0{out.push(ImportSource{id:"ie".into(),name:"Internet Explorer (favoritos antigos)".into(),profile:String::new(),kind:ImportKind::InternetExplorer,path:fav.clone(),profile_dir:fav,favorite_count:count});}}
@@ -505,6 +524,16 @@ mod import_tests{
         let src=detect_import_sources_in(&root.join("local"),&root.join("roaming"),&root.join("user"));
         assert_eq!(src.len(),2);assert_eq!(src[0].name,"Firefox");assert_eq!(src[0].favorite_count,1);assert_eq!(src[1].favorite_count,1);
         assert_eq!(ie_favorites(&root.join("user/Favorites"))[0].folder,"Pasta");
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn chrome_custom_profile_name_and_local_state(){
+        let root=std::env::temp_dir().join(format!("lua-chrome-custom-{}",now()));
+        let chrome=root.join("local/Google/Chrome/User Data");
+        fs::create_dir_all(chrome.join("Pessoa do Diego")).unwrap();
+        fs::write(chrome.join("Pessoa do Diego/Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a.example"},{"name":"B","type":"url","url":"https://b.example"}]}}}"#).unwrap();
+        fs::write(chrome.join("Local State"),r#"{"profile":{"info_cache":{"Pessoa do Diego":{}}}}"#).unwrap();
+        let src=detect_import_sources_in(&root.join("local"),&root.join("roaming"),&root.join("user"));
+        assert_eq!(src.len(),1);assert_eq!(src[0].id,"chrome");assert_eq!(src[0].favorite_count,2);
         let _=fs::remove_dir_all(root);
     }
     #[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}

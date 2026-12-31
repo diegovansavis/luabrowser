@@ -1,3 +1,3 @@
-1. Na primeira abertura ou atualização sem importação feita, o Lua Browser pergunta de qual navegador instalado importar: Chrome, Edge, Brave, Firefox ou favoritos antigos do Internet Explorer.
-2. Favoritos importados aparecem de verdade na barra sempre visível embaixo do endereço, mantendo ordem, pastas, ícones e botão >> para os que não couberem.
-3. Histórico e buscador também podem ser importados com sua escolha; senhas não são importadas e login no Google não é sincronização do navegador.
+1. Google Chrome volta a aparecer na importação, mesmo com perfil de nome diferente, junto de Edge, Brave, Firefox e favoritos antigos.
+2. Janela de importação abre no meio da tela, escura combinando com o Lua Browser, com botões grandes em pílula e texto espaçado.
+3. Favoritos importados continuam na barra sempre visível embaixo do endereço, mantendo ordem e pastas; senhas não são importadas.

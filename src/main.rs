@@ -2117,6 +2117,45 @@ fn mk_button(hwnd: HWND, text: &str, id: i32, r: RECT) {
     }
 }
 
+fn mk_pill_button(hwnd: HWND, text: &str, id: i32, r: RECT) {
+    unsafe {
+        let wv = wide(text);
+        if let Ok(c) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("BUTTON"), PCWSTR(wv.as_ptr()),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW as u32), r.left, r.top, r.right - r.left, r.bottom - r.top,
+            Some(hwnd), Some(HMENU(id as usize as *mut core::ffi::c_void)), None, None) {
+            let f = make_font(13);
+            let _ = SendMessageW(c, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+        }
+    }
+}
+
+fn draw_pill_button(di: &DRAWITEMSTRUCT, primary: bool) {
+    unsafe {
+        let pal = theme();
+        let mut rc = RECT::default();
+        let _ = GetClientRect(di.hwndItem, &mut rc);
+        let bg = CreateSolidBrush(pal.menu_bg);
+        let _ = FillRect(di.hDC, &rc, bg);
+        let _ = DeleteObject(bg.into());
+        let pressed = (di.itemState.0 & ODS_SELECTED.0) != 0;
+        let color = if primary { if pressed { rgb(0x15,0x5C,0xB8) } else { pal.accent } }
+                    else if pressed { pal.hover } else { pal.field };
+        let brush = CreateSolidBrush(color);
+        round_fill(di.hDC, rc, rc.bottom - rc.top, brush);
+        let _ = DeleteObject(brush.into());
+        if !primary {
+            let pen = pen_c(pal.field_brd, 1);
+            let hollow = GetStockObject(HOLLOW_BRUSH);
+            round_stroke(di.hDC, rc, rc.bottom - rc.top, HBRUSH(hollow.0), pen);
+            let _ = DeleteObject(pen.into());
+        }
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(di.hwndItem, &mut buf);
+        let label = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        txt(di.hDC, &label, rc, if primary { rgb(0xFF,0xFF,0xFF) } else { pal.text }, 13, true, true);
+    }
+}
+
 fn open_list_window(owner: HWND, kind: i32) {
     // kind: 1=historico 2=downloads
     unsafe {
@@ -2138,12 +2177,22 @@ fn open_list_window(owner: HWND, kind: i32) {
         }
         let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",6=>"Importar de outro navegador — Lua Browser",_=>"Downloads"};
         let wv = wide(title);
+        let (ww, wh) = (600, if kind==6{520}else{440});
+        // Centralizada na janela do Lua (ou na area de trabalho), nunca no canto.
+        let mut area = RECT::default();
+        if owner.is_invalid() || GetWindowRect(owner, &mut area).is_err() || area.right-area.left < ww {
+            let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        }
+        let wx = area.left + ((area.right-area.left-ww)/2).max(0);
+        let wy = area.top + ((area.bottom-area.top-wh)/2).max(0);
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            CW_USEDEFAULT, CW_USEDEFAULT, 560, if kind==6{500}else{420},
+            wx, wy, ww, wh,
             Some(owner), None, Some(hinst), Some(kind as usize as *const core::ffi::c_void),
         ) { Ok(h) => h, Err(_) => return };
+        let dark: i32 = if theme_dark() {1} else {0};
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
     }
@@ -2155,7 +2204,7 @@ fn list_items(kind: i32, q: &str) -> Vec<(String, String)> {
     if kind == 6 {
         store::detect_import_sources().into_iter().map(|src|{
             let profile=if src.profile.is_empty(){String::new()}else{format!(" · perfil {}",src.profile)};
-            (format!("{}{}\n{} favorito(s) na barra",src.name,profile,src.favorite_count),src.id)
+            (format!("{}{}  —  {} {} na barra",src.name,profile,src.favorite_count,if src.favorite_count==1{"favorito"}else{"favoritos"}),src.id)
         }).collect()
     } else if kind == 4 {
         store::load_passwords().into_iter().filter(|e| ql.is_empty() || e.origin.to_lowercase().contains(&ql) || e.username.to_lowercase().contains(&ql)).map(|e|(format!("{}\n{} — senha protegida pelo Windows",e.origin,e.username),format!("{}\u{1}{}",e.origin,e.username))).collect()
@@ -2206,10 +2255,10 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
 
             // campo de busca so no historico
-            let (lb_y, lb_h) = if kind == 6 { (76, 210) } else if kind != 2 { (42, 288) } else { (10, 320) };
+            let (lb_y, lb_h) = if kind == 6 { (92, 196) } else if kind != 2 { (42, 288) } else { (10, 320) };
             if kind == 6 {
-                mk_static(hwnd, "De qual navegador você quer importar? Login no Google não sincroniza o navegador.", rr(10,10,530,36));
-                mk_static(hwnd, "Escolha um navegador detectado neste PC. Senhas não são importadas.", rr(10,44,530,24));
+                mk_static(hwnd, "De qual navegador você quer importar? Login no Google não sincroniza o navegador.", rr(24,20,540,40));
+                mk_static(hwnd, "Escolha um navegador detectado neste PC. Senhas não são importadas.", rr(24,58,540,24));
             }
             if kind != 2 && kind != 6 {
                 if let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("EDIT"), PCWSTR::null(),
@@ -2221,7 +2270,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             let lb = match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("LISTBOX"), PCWSTR::null(),
                 WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32),
-                10, lb_y, 530, lb_h, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
+                if kind==6{24}else{10}, lb_y, if kind==6{540}else{560}, lb_h, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
             {
@@ -2235,16 +2284,16 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let (open_lbl, extra_lbl) = match kind {1=>("Abrir","Limpar histórico"),3=>("Abrir","Remover favorito"),4=>("Abrir site","Remover senha"),5=>("Abrir site","Remover permissão"),6=>("Importar selecionado","Agora não"),_=>("Abrir arquivo","Abrir pasta")};
             if kind == 6 {
                 // checkboxes padrao: favoritos + historico + buscador
-                for (id,label,y) in [(20,"Favoritos da barra (ordem e pastas)",300),(21,"Histórico",330),(22,"Mecanismo de pesquisa",360)] {
+                for (id,label,y) in [(20,"Favoritos da barra (ordem e pastas)",308),(21,"Histórico",340),(22,"Mecanismo de pesquisa",372)] {
                     let wv=wide(label);
-                    if let Ok(cb)=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|BS_AUTOCHECKBOX as u32),10,y,360,24,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){
+                    if let Ok(cb)=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|BS_AUTOCHECKBOX as u32),24,y,420,26,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){
                         let _=SendMessageW(cb,BM_SETCHECK,Some(WPARAM(BST_CHECKED.0 as usize)),None);
                         let f=make_font(12);let _=SendMessageW(cb,WM_SETFONT,Some(WPARAM(f.0 as usize)),Some(LPARAM(1)));
                     }
                 }
-                mk_button(hwnd, open_lbl, 10, rr(10, 405, 190, 36));
-                mk_button(hwnd, extra_lbl, 11, rr(215, 405, 130, 36));
-                mk_button(hwnd, "Fechar", 12, rr(420, 405, 110, 36));
+                mk_pill_button(hwnd, open_lbl, 10, rr(24, 420, 220, 44));
+                mk_pill_button(hwnd, extra_lbl, 11, rr(260, 420, 140, 44));
+                mk_pill_button(hwnd, "Fechar", 12, rr(444, 420, 120, 44));
                 let lb2=GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default();
                 let _=SendMessageW(lb2,LB_SETCURSEL,Some(WPARAM(0)),None);
             } else {
@@ -2363,9 +2412,15 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        WM_DRAWITEM => {
+            let di = &*(lp.0 as *const DRAWITEMSTRUCT);
+            draw_pill_button(di, di.CtlID == 10);
+            LRESULT(1)
+        }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-            themed_child(msg, wp, false).unwrap_or(LRESULT(0))
+            let bright = list_aux(hwnd).map(|a| (*a).kind == 6).unwrap_or(false);
+            themed_child(msg, wp, bright).unwrap_or(LRESULT(0))
         }
         WM_DESTROY => {
             if let Some(aux) = list_aux(hwnd) {
