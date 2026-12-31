@@ -2601,7 +2601,9 @@ fn zoom_reset(b: &mut Browser) {
 
 const ID_UPDATE_BTN: i32 = 200;
 const ID_UPDATE_STATUS: i32 = 201;
-const ID_UPDATE_BAR: i32 = 202;
+const ID_UPDATE_TITLE: i32 = 202;
+const ID_UPDATE_SUBTITLE: i32 = 203;
+const ID_UPDATE_NOTES: i32 = 204;
 static UPDATE_DLG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static UPDATE_DOWNLOADING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -2631,13 +2633,10 @@ fn update_dlg_progress() {
     if dlg.is_invalid() {
         return;
     }
-    let (pct, label) = update::progress();
+    let (_pct, label) = update::progress();
     set_ctrl_text(dlg, ID_UPDATE_STATUS, &label);
     unsafe {
-        if let Ok(bar) = GetDlgItem(Some(dlg), ID_UPDATE_BAR) {
-            // PBM_SETPOS
-            let _ = SendMessageW(bar, WM_USER + 2, Some(WPARAM(pct as usize)), None);
-        }
+        let _ = InvalidateRect(Some(dlg), None, false);
     }
 }
 
@@ -2656,8 +2655,117 @@ fn update_dlg_error() {
             let _ = EnableWindow(btn, true);
             let _ = SetFocus(Some(btn));
         }
-        if let Ok(bar) = GetDlgItem(Some(dlg), ID_UPDATE_BAR) {
-            let _ = SendMessageW(bar, WM_USER + 2, Some(WPARAM(0)), None);
+        let _ = InvalidateRect(Some(dlg), None, false);
+    }
+}
+
+
+fn mk_update_static(hwnd: HWND, text: &str, id: i32, r: RECT, size: i32, bold: bool) {
+    unsafe {
+        let wv = wide(text);
+        if let Ok(c) = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            PCWSTR(wv.as_ptr()),
+            WS_CHILD | WS_VISIBLE,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            Some(hwnd),
+            Some(HMENU(id as usize as *mut core::ffi::c_void)),
+            None,
+            None,
+        ) {
+            let f = make_font_bold(size, bold);
+            let _ = SendMessageW(c, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+        }
+    }
+}
+
+fn paint_update_dialog(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let pal = C_DARK;
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let bg = CreateSolidBrush(pal.chrome);
+        let _ = FillRect(hdc, &rc, bg);
+        let _ = DeleteObject(bg.into());
+
+        // selo redondo com seta de atualização, no acento do navegador
+        let seal = CreateSolidBrush(rgb(0x1A, 0x6F, 0xD6));
+        ell(hdc, 48, 48, 24, 24, seal);
+        let _ = DeleteObject(seal.into());
+        icon(hdc, B_RELOAD, 48, 48, 26, rgb(0xFF, 0xFF, 0xFF));
+
+        // cartão das notas e cartão do progresso: arredondados, sem caixa cinza vazia
+        for card in [rr(24, 96, 512, 190), rr(24, 302, 512, 62)] {
+            let fill = CreateSolidBrush(pal.menu_bg);
+            let pen = pen_c(pal.menu_line, 1);
+            round_stroke(hdc, card, 18, fill, pen);
+            let _ = DeleteObject(fill.into());
+            let _ = DeleteObject(pen.into());
+        }
+
+        // barra de progresso em pílula desenhada à mão
+        let (pct, _label) = update::progress();
+        let pct = (pct as i32).clamp(0, 100);
+        let track = rr(40, 340, 480, 10);
+        let track_brush = CreateSolidBrush(pal.field);
+        round_fill(hdc, track, 10, track_brush);
+        let _ = DeleteObject(track_brush.into());
+        if pct > 0 {
+            let fill_w = ((track.right - track.left) * pct / 100).max(10);
+            let fill_brush = CreateSolidBrush(rgb(0x1A, 0x6F, 0xD6));
+            round_fill(hdc, rr(track.left, track.top, fill_w, 10), 10, fill_brush);
+            let _ = DeleteObject(fill_brush.into());
+        }
+        txt(hdc, &format!("{pct}%"), rr(466, 312, 54, 22), pal.text_dim, 12, true, true);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+fn draw_update_button(di: &DRAWITEMSTRUCT) {
+    unsafe {
+        let pal = C_DARK;
+        let mut rc = RECT::default();
+        let _ = GetClientRect(di.hwndItem, &mut rc);
+        let bg = CreateSolidBrush(pal.chrome);
+        let _ = FillRect(di.hDC, &rc, bg);
+        let _ = DeleteObject(bg.into());
+
+        let disabled = (di.itemState.0 & ODS_DISABLED.0) != 0;
+        let pressed = (di.itemState.0 & ODS_SELECTED.0) != 0;
+        let color = if disabled {
+            rgb(0x3A, 0x41, 0x4D)
+        } else if pressed {
+            rgb(0x15, 0x5C, 0xB8)
+        } else {
+            rgb(0x1A, 0x6F, 0xD6)
+        };
+        let brush = CreateSolidBrush(color);
+        round_fill(di.hDC, rc, rc.bottom - rc.top, brush);
+        let _ = DeleteObject(brush.into());
+
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(di.hwndItem, &mut buf);
+        let label = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        txt(
+            di.hDC,
+            &label,
+            rc,
+            if disabled { pal.text_dim } else { rgb(0xFF, 0xFF, 0xFF) },
+            16,
+            true,
+            true,
+        );
+        if (di.itemState.0 & ODS_FOCUS.0) != 0 && !disabled {
+            let pen = pen_c(rgb(0xFF, 0xFF, 0xFF), 2);
+            let hollow = GetStockObject(HOLLOW_BRUSH);
+            round_stroke(di.hDC, rr(rc.left + 3, rc.top + 3, rc.right - rc.left - 6, rc.bottom - rc.top - 6), rc.bottom - rc.top - 6, HBRUSH(hollow.0), pen);
+            let _ = DeleteObject(pen.into());
         }
     }
 }
@@ -2674,67 +2782,71 @@ unsafe extern "system" fn update_dlg_proc(
             let model = (*cs).lpCreateParams as *mut UpdateDlgModel;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, model as isize);
             let m = &*model;
-            // título, notas numeradas, aviso (anônima/download), progresso, botão
-            let title = format!(
-                "Nova versão {} disponível (você está na {})",
+            // título, notas numeradas, status/progresso e botão em pílula
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            mk_update_static(hwnd, "Atualização obrigatória", ID_UPDATE_TITLE, rr(88, 24, 448, 32), 24, true);
+            let subtitle = format!(
+                "Nova versão {} disponível  •  você está na {}",
                 m.version,
                 env!("CARGO_PKG_VERSION")
             );
-            mk_static(hwnd, &title, rr(24, 18, 472, 26));
+            mk_update_static(hwnd, &subtitle, ID_UPDATE_SUBTITLE, rr(88, 58, 448, 24), 13, false);
             let notes = m.notes.replace('\n', "\r\n");
-            mk_static(hwnd, &notes, rr(24, 52, 472, 150));
-            if !m.warn.is_empty() {
-                mk_static(hwnd, &m.warn, rr(24, 206, 472, 40));
-            }
-            // status e barra com id próprio para atualizar durante o download
-            let wv = wide("");
-            if let Ok(c) = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR(wv.as_ptr()),
-                WS_CHILD | WS_VISIBLE,
-                24,
-                252,
-                472,
-                40,
-                Some(hwnd),
-                Some(HMENU(ID_UPDATE_STATUS as usize as *mut core::ffi::c_void)),
-                None,
-                None,
-            ) {
-                let f = make_font(12);
-                let _ = SendMessageW(c, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
-            }
-            let icc = INITCOMMONCONTROLSEX {
-                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_PROGRESS_CLASS,
+            mk_update_static(hwnd, &notes, ID_UPDATE_NOTES, rr(40, 112, 480, 158), 13, false);
+            let status = if m.warn.is_empty() {
+                "Suas abas e favoritos voltam do mesmo jeito.".to_string()
+            } else {
+                m.warn.clone()
             };
-            let _ = InitCommonControlsEx(&icc);
-            if let Ok(bar) = CreateWindowExW(
+            mk_update_static(hwnd, &status, ID_UPDATE_STATUS, rr(40, 310, 420, 24), 12, false);
+            let wv = wide("Atualizar agora");
+            if let Ok(btn) = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
-                w!("msctls_progress32"),
-                PCWSTR::null(),
-                WS_CHILD | WS_VISIBLE,
+                w!("BUTTON"),
+                PCWSTR(wv.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW as u32),
                 24,
-                298,
-                472,
-                18,
+                382,
+                512,
+                56,
                 Some(hwnd),
-                Some(HMENU(ID_UPDATE_BAR as usize as *mut core::ffi::c_void)),
+                Some(HMENU(ID_UPDATE_BTN as usize as *mut core::ffi::c_void)),
                 None,
                 None,
             ) {
-                // PBM_SETRANGE / PBM_SETPOS
-                let _ = SendMessageW(bar, WM_USER + 1, Some(WPARAM(0)), Some(LPARAM(100 << 16)));
-                let _ = SendMessageW(bar, WM_USER + 2, Some(WPARAM(0)), None);
-            }
-            mk_button(hwnd, "Atualizar agora", ID_UPDATE_BTN, rr(24, 330, 472, 48));
-            if let Ok(btn) = GetDlgItem(Some(hwnd), ID_UPDATE_BTN) {
-                let f = make_font_bold(15, true);
-                let _ = SendMessageW(btn, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
                 let _ = SetFocus(Some(btn));
             }
             LRESULT(0)
+        }
+        WM_PAINT => {
+            paint_update_dialog(hwnd);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_CTLCOLORSTATIC => {
+            let hdc = HDC(wp.0 as *mut core::ffi::c_void);
+            let id = GetDlgCtrlID(HWND(lp.0 as *mut core::ffi::c_void));
+            let pal = C_DARK;
+            let color = match id {
+                ID_UPDATE_TITLE | ID_UPDATE_NOTES => pal.text,
+                _ => pal.text_dim,
+            };
+            let _ = SetTextColor(hdc, color);
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            LRESULT(GetStockObject(HOLLOW_BRUSH).0 as isize)
+        }
+        WM_DRAWITEM => {
+            let di = &*(lp.0 as *const DRAWITEMSTRUCT);
+            if di.CtlID as i32 == ID_UPDATE_BTN {
+                draw_update_button(di);
+            }
+            LRESULT(1)
         }
         WM_COMMAND => {
             let id = (wp.0 & 0xffff) as i32;
@@ -2744,9 +2856,11 @@ unsafe extern "system" fn update_dlg_proc(
                 let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
                 let owner = if p == 0 { 0 } else { (*(p as *mut UpdateDlgModel)).owner };
                 set_ctrl_text(hwnd, ID_UPDATE_STATUS, "Baixando a atualização...");
+                set_ctrl_text(hwnd, ID_UPDATE_BTN, "Baixando...");
                 if let Ok(btn) = GetDlgItem(Some(hwnd), ID_UPDATE_BTN) {
                     let _ = EnableWindow(btn, false);
                 }
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 update::set_last_error(None);
                 std::thread::spawn(move || {
                     if let Err(e) = update::download_available(owner) {
@@ -2816,7 +2930,7 @@ fn show_update_dialog(owner: HWND) {
                 hInstance: HINSTANCE(hinst.0),
                 hIcon: LoadIconW(Some(hinst.into()), PCWSTR(1usize as *const u16)).unwrap_or_default(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hbrBackground: CreateSolidBrush(COLORREF(GetSysColor(COLOR_WINDOW))),
+                hbrBackground: CreateSolidBrush(C_DARK.chrome),
                 lpszClassName: w!("VelozUpdate"),
                 ..Default::default()
             });
@@ -2825,7 +2939,7 @@ fn show_update_dialog(owner: HWND) {
         // centralizado na janela principal, dentro da área útil
         let mut orc = RECT::default();
         let _ = GetWindowRect(owner, &mut orc);
-        let (dw, dh) = (520, 430);
+        let (dw, dh) = (560, 500);
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,

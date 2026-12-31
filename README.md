@@ -19,7 +19,7 @@ Navegador leve e rápido para Windows, baseado em **Chromium** (motor WebView2 d
 - **Sessão restaurada** ao reabrir
 - **Privacidade**: tracking prevention, não rastrear, limpar cookies/cache/dados; nada de guardar senha, cartão ou dado pessoal
 - **Menu principal** completo com versão real, alinhado ao botão sem sair da tela
-- **Atualização automática** silenciosa via releases do GitHub (sem "Depois")
+- **Atualização automática** via releases do GitHub: janela escura arredondada com notas numeradas, progresso com porcentagem e botão grande em pílula (sem "Depois")
 - **Log de erros** discreto em `%LOCALAPPDATA%\VelozBrowser\log.txt` (só erros, sem endereços nem dados pessoais)
 
 ### Sobre o bloqueio de anúncios (honestidade)

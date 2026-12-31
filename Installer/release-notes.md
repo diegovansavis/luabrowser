@@ -1,4 +1,4 @@
-1. Ao terminar de instalar e abrir pela primeira vez, o VelozBrowser abre direto no Google, mesmo que a instalação anterior tenha deixado abas antigas salvas no computador.
-2. Favoritos, histórico e configurações continuam preservados, sem apagar nada.
-3. A página inicial padrão é o Google; se você trocar nas configurações, sua escolha continua valendo nas próximas aberturas.
-4. Na atualização automática, suas abas continuam sendo restauradas normalmente, sem abrir o Google por cima.
+1. A janela de atualização foi refeita: fundo escuro combinando com o VelozBrowser, cartões arredondados e notas numeradas bem legíveis.
+2. O botão Atualizar agora ficou grande, azul e em formato de pílula, sem botão Depois.
+3. O progresso do download aparece numa barra arredondada com porcentagem e frase clara do que está acontecendo.
+4. Suas abas, favoritos, histórico e configurações continuam preservados, e a abertura no Google depois de instalar continua igual.
