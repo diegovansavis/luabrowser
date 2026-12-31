@@ -23,7 +23,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, IPersistFile};
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHChangeNotify, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -219,6 +220,7 @@ pub struct Layout {
     pub tabs: Vec<(RECT, usize)>, // rect + indice da aba
     pub btns: Vec<(RECT, u8)>,    // codigo do botao da toolbar/tabstrip
     pub favs: Vec<(RECT, usize)>, // rect + indice do favorito
+    pub fav_overflow_from: Option<usize>, // primeiro favorito que nao coube
     pub edit: RECT,               // controle de texto interno da barra
     pub omni: RECT,               // campo inteiro da barra de endereco
     pub chrome_h: i32,
@@ -247,6 +249,9 @@ const B_DL: u8 = 6;
 const B_MENU: u8 = 7;
 const B_NEWTAB: u8 = 8;
 const B_SHIELD: u8 = 9;
+const B_EXT: u8 = 10;
+const B_PROFILE: u8 = 11;
+const B_FAVOVER: u8 = 12;
 
 fn rr(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
@@ -256,7 +261,7 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     let mut rc = RECT::default();
     unsafe { let _ = GetClientRect(hwnd, &mut rc); }
     let w = rc.right - rc.left;
-    let mut l = Layout { tabs: vec![], btns: vec![], favs: vec![], edit: RECT::default(), omni: RECT::default(), chrome_h: 0, content: RECT::default() };
+    let mut l = Layout { tabs: vec![], btns: vec![], favs: vec![], fav_overflow_from: None, edit: RECT::default(), omni: RECT::default(), chrome_h: 0, content: RECT::default() };
 
     // ---- faixa de abas: pilulas com respiro, largura pelo titulo.
     // Muitas abas: encolhem ate o minimo e o excedente rola na horizontal
@@ -303,13 +308,15 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
         l.btns.push((rr(bx, by, BTN, BTN), code));
         bx += BTN + 4;
     }
-    // cluster da direita: downloads e menu (32px, mesma altura)
+    // cluster da direita: extensoes, perfil, downloads e menu
     l.btns.push((rr(w - 10 - BTN, by, BTN, BTN), B_MENU));
     l.btns.push((rr(w - 10 - BTN * 2 - 6, by, BTN, BTN), B_DL));
+    l.btns.push((rr(w - 10 - BTN * 3 - 12, by, BTN, BTN), B_PROFILE));
+    l.btns.push((rr(w - 10 - BTN * 4 - 18, by, BTN, BTN), B_EXT));
 
     // ---- barra de endereco em pílula: cadeado + texto + escudo + estrela
     let omni_l = bx + 8;
-    let omni_r = w - 10 - BTN * 2 - 6 - 10;
+    let omni_r = w - 10 - BTN * 4 - 18 - 10;
     l.omni = rr(omni_l, ty + (TOOL_H - OMNI_H) / 2, (omni_r - omni_l).max(120), OMNI_H);
     // controle de texto: deixa espaco para cadeado (esq) e escudo+estrela (dir)
     l.edit = rr(l.omni.left + 38, l.omni.top + 5, (l.omni.right - l.omni.left - 38 - 76).max(60), OMNI_H - 10);
@@ -324,11 +331,22 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
         let mut fx = 10;
         for (i, f) in favs.iter().enumerate() {
             let tw = text_w_pub(f.title.as_str(), 12) + 40;
-            let fw = tw.clamp(76, 190).min(w - fx - 10);
-            if fw < 56 { break; }
+            // reserva espaco do botao >> quando ainda ha favorito depois
+            let reserve = if i + 1 < favs.len() { 44 } else { 10 };
+            let fw = tw.clamp(76, 190).min(w - fx - reserve);
+            if fw < 56 {
+                l.fav_overflow_from = Some(i);
+                break;
+            }
             l.favs.push((rr(fx, y + 5, fw, FAV_H - 10), i));
             fx += fw + 6;
-            if fx > w - 20 { break; }
+            if fx > w - 54 && i + 1 < favs.len() {
+                l.fav_overflow_from = Some(i + 1);
+                break;
+            }
+        }
+        if l.fav_overflow_from.is_some() {
+            l.btns.push((rr(w - 44, y + 3, 34, FAV_H - 6), B_FAVOVER));
         }
         y += FAV_H;
     }
@@ -660,6 +678,38 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
             ell(hdc, cx, cy, 2 * u, 2 * u, b);
             let _ = DeleteObject(b.into());
         }
+        // quebra-cabeca (extensoes)
+        49 => {
+            poly(hdc, &[(cx - 5 * u, cy - 5 * u), (cx - 1 * u, cy - 5 * u), (cx - 1 * u, cy - 7 * u), (cx + 2 * u, cy - 7 * u), (cx + 2 * u, cy - 5 * u), (cx + 6 * u, cy - 5 * u), (cx + 6 * u, cy + 6 * u), (cx - 5 * u, cy + 6 * u)], p);
+            circ(hdc, cx, cy + 1 * u, 2 * u, p);
+        }
+        // perfil: cabeca + ombros
+        50 => {
+            circ(hdc, cx, cy - 3 * u, 3 * u, p);
+            poly(hdc, &[(cx - 6 * u, cy + 7 * u), (cx - 4 * u, cy + 2 * u), (cx + 4 * u, cy + 2 * u), (cx + 6 * u, cy + 7 * u)], p);
+        }
+        // transbordo >> 
+        51 => {
+            poly(hdc, &[(cx - 5 * u, cy - 5 * u), (cx, cy), (cx - 5 * u, cy + 5 * u)], p);
+            poly(hdc, &[(cx + 1 * u, cy - 5 * u), (cx + 6 * u, cy), (cx + 1 * u, cy + 5 * u)], p);
+        }
+        // impressora
+        52 => {
+            poly(hdc, &[(cx - 4 * u, cy - 6 * u), (cx + 4 * u, cy - 6 * u), (cx + 4 * u, cy - 2 * u), (cx - 4 * u, cy - 2 * u)], p);
+            poly(hdc, &[(cx - 7 * u, cy - 2 * u), (cx + 7 * u, cy - 2 * u), (cx + 7 * u, cy + 3 * u), (cx - 7 * u, cy + 3 * u)], p);
+            poly(hdc, &[(cx - 4 * u, cy + 1 * u), (cx + 4 * u, cy + 1 * u), (cx + 4 * u, cy + 7 * u), (cx - 4 * u, cy + 7 * u)], p);
+        }
+        // ajuda: circulo + ?
+        53 => {
+            circ(hdc, cx, cy, 7 * u, p);
+            poly(hdc, &[(cx - 2 * u, cy - 3 * u), (cx, cy - 5 * u), (cx + 3 * u, cy - 3 * u), (cx, cy), (cx, cy + 2 * u)], p);
+            line(hdc, cx, cy + 5 * u, cx, cy + 5 * u, p);
+        }
+        // janela nova
+        54 => {
+            poly(hdc, &[(cx - 6 * u, cy - 4 * u), (cx + 6 * u, cy - 4 * u), (cx + 6 * u, cy + 6 * u), (cx - 6 * u, cy + 6 * u)], p);
+            line(hdc, cx - 6 * u, cy - 1 * u, cx + 6 * u, cy - 1 * u, p);
+        }
         _ => {}
     }
     unsafe { let _ = DeleteObject(p.into()); }
@@ -740,6 +790,12 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let spin = SPIN.with(|s| s.get());
 
         // fundo do chrome (faixa inteira no topo)
+        // area de conteudo tambem pintada na cor do tema: trocar de guia
+        // nao mostra branco por baixo do WebView2
+        let cbg = CreateSolidBrush(if theme_dark() { rgb(0x10, 0x14, 0x1C) } else { rgb(0xF2, 0xF5, 0xFB) });
+        let rc_content = RECT { left: 0, top: l.chrome_h, right: l.content.right, bottom: l.content.bottom };
+        let _ = FillRect(hdc, &rc_content, cbg);
+        let _ = DeleteObject(cbg.into());
         let bg = CreateSolidBrush(pal.chrome);
         let mut rc_all = RECT { left: 0, top: 0, right: l.content.right, bottom: l.chrome_h };
         let _ = FillRect(hdc, &rc_all, bg);
@@ -840,12 +896,12 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             icon(hdc, B_NEWTAB, cx, cy, 18, pal.text);
         }
         // icones da toolbar
-        for (code, enabled) in [(B_BACK, can_back), (B_FWD, can_fwd), (B_RELOAD, true), (B_HOME, true), (B_DL, true), (B_MENU, true)] {
+        for (code, enabled) in [(B_BACK, can_back), (B_FWD, can_fwd), (B_RELOAD, true), (B_HOME, true), (B_EXT, true), (B_PROFILE, true), (B_DL, true), (B_MENU, true), (B_FAVOVER, true)] {
             if let Some((r, _)) = l.btns.iter().find(|(_, c)| *c == code) {
                 let cx = (r.left + r.right) / 2;
                 let cy = (r.top + r.bottom) / 2;
                 let col = if enabled { pal.text } else { pal.text_dim };
-                icon(hdc, code, cx, cy, 19, col);
+                icon(hdc, match code { B_EXT => 49, B_PROFILE => 50, B_FAVOVER => 51, c => c }, cx, cy, 19, col);
             }
         }
 
@@ -1510,7 +1566,11 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // borda sutil
             let bp = CreatePen(PS_SOLID, 1, pal.menu_line);
             let oldp = SelectObject(hdc, bp.into());
+            // NULL_BRUSH: sem isto o Rectangle preenche com o pincel branco
+            // padrao e apaga o fundo escuro (menu branco, texto invisivel)
+            let oldb = SelectObject(hdc, GetStockObject(NULL_BRUSH).into());
             let _ = Rectangle(hdc, rc.left, rc.top, rc.right - 1, rc.bottom - 1);
+            let _ = SelectObject(hdc, oldb);
             let _ = SelectObject(hdc, oldp);
             let _ = DeleteObject(bp.into());
             let mut y = MENU_PAD;
@@ -1673,58 +1733,26 @@ fn ensure_menu_class() {
             lpfnWndProc: Some(menu_proc),
             hInstance: HINSTANCE(hinst.0),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00FFFFFF)),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0038302B)),
             lpszClassName: w!("VelozMenu"),
             ..Default::default()
         });
     });
 }
 
-fn show_menu(hwnd: HWND, b: &mut Browser) {
-    // itens no padrao dos navegadores modernos, com icones e atalhos
-    let mut items: Vec<MItem> = vec![
-        mi(1, "Nova aba", "Ctrl+T", B_NEWTAB),
-        mi(2, "Nova aba anônima", "Ctrl+Shift+N", 44),
-        mi_sep(),
-        mi(11, "Histórico", "Ctrl+H", 34),
-        mi(12, "Downloads", "Ctrl+J", B_DL),
-        mi_sep(),
-    ];
-    items.push(mi_chk(32, "Mostrar barra de favoritos", 45, b.settings.show_favbar));
-    items.push(mi_sep());
-    items.push(mi(31, "Buscar na página", "Ctrl+F", 32));
-    items.push(mi(33, "Ampliar", "Ctrl++", 39));
-    items.push(mi(34, "Reduzir", "Ctrl+-", 40));
-    items.push(mi(35, "Zoom 100%", "", 48));
-    items.push(mi_sep());
-    items.push(mi(21, "Configurações", "", 36));
-    items.push(mi(22, "Limpar cookies e cache", "", 46));
-    items.push(mi_sep());
-    items.push(mi_danger(30, "Sair", 35));
-
+fn show_menu_items(hwnd: HWND, items: Vec<MItem>, anchor: RECT) {
     let h = menu_height(&items);
     ensure_menu_class();
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
-        // ancora: canto inferior direito do botao do menu
-        let l = compute_layout(hwnd, b);
-        let mut pt = POINT { x: 0, y: 0 };
-        if let Some((r, _)) = l.btns.iter().find(|(_, c)| *c == B_MENU) {
-            pt = POINT { x: r.right, y: r.bottom };
-        } else {
-            let mut cr = RECT::default();
-            let _ = GetClientRect(hwnd, &mut cr);
-            pt = POINT { x: cr.right - 60, y: TOOL_H };
-        }
+        let mut pt = POINT { x: anchor.right, y: anchor.bottom };
         let _ = ClientToScreen(hwnd, &mut pt);
-        // mantem dentro da area util do monitor
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let x = (pt.x - MENU_W).max(wa.left + 4).min(wa.right - MENU_W - 4);
         let mut y = pt.y + 6;
         if y < wa.top + 4 { y = wa.top + 4; }
         if y + h > wa.bottom - 4 { y = wa.bottom - h - 4; }
-
         let model = Box::into_raw(Box::new(MenuModel { items, target: hwnd.0 as isize, hot: -1, born: GetTickCount() }));
         let mw = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0),
@@ -1739,12 +1767,72 @@ fn show_menu(hwnd: HWND, b: &mut Browser) {
     }
 }
 
+fn show_menu(hwnd: HWND, b: &mut Browser) {
+    // menu completo padrao navegador, identidade Lua propria
+    let mut items: Vec<MItem> = vec![
+        mi(1, "Nova aba", "Ctrl+T", B_NEWTAB),
+        mi(3, "Nova janela", "Ctrl+N", 54),
+        mi(2, "Nova aba anônima", "Ctrl+Shift+N", 44),
+        mi_sep(),
+        mi(11, "Histórico", "Ctrl+H", 34),
+        mi(12, "Downloads", "Ctrl+J", B_DL),
+        mi(13, "Favoritos", "Ctrl+Shift+O", 45),
+        mi(14, "Extensões", "", 49),
+        mi_sep(),
+    ];
+    items.push(mi_chk(32, "Mostrar barra de favoritos", 45, b.settings.show_favbar));
+    items.push(mi_sep());
+    items.push(mi(31, "Buscar na página", "Ctrl+F", 32));
+    items.push(mi(36, "Imprimir", "Ctrl+P", 52));
+    items.push(mi(33, "Ampliar", "Ctrl++", 39));
+    items.push(mi(34, "Reduzir", "Ctrl+-", 40));
+    items.push(mi(35, "Zoom 100%", "Ctrl+0", 48));
+    items.push(mi_sep());
+    items.push(mi(21, "Configurações", "", 36));
+    items.push(mi(22, "Limpar cookies e cache", "", 46));
+    items.push(mi(24, "Ajuda e sobre", "", 53));
+    items.push(mi_sep());
+    items.push(mi_danger(30, "Sair", 35));
+    let l = compute_layout(hwnd, b);
+    let anchor = l.btns.iter().find(|(_, c)| *c == B_MENU).map(|(r, _)| *r)
+        .unwrap_or(rr(0, TOOL_H, 60, 10));
+    show_menu_items(hwnd, items, anchor);
+}
+
+fn show_favorites_overflow(hwnd: HWND, b: &mut Browser) {
+    let l = compute_layout(hwnd, b);
+    let from = l.fav_overflow_from.unwrap_or(0);
+    let mut items: Vec<MItem> = Vec::new();
+    for (i, f) in b.favs.iter().enumerate().skip(from).take(18) {
+        items.push(mi(100 + i as i32, &f.title, "", 45));
+    }
+    if items.is_empty() {
+        items.push(mi(13, "Gerenciar favoritos", "", 45));
+    }
+    let anchor = l.btns.iter().find(|(_, c)| *c == B_FAVOVER).map(|(r, _)| *r)
+        .unwrap_or(rr(0, TAB_H + TOOL_H, 60, 10));
+    show_menu_items(hwnd, items, anchor);
+}
+
 fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
     match cmd {
         1 => b.open_tab("", false),
         2 => b.open_tab("", true),
+        3 => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--nova-janela").spawn();
+            }
+        }
         11 => open_list_window(hwnd, 1),
         12 => open_list_window(hwnd, 2),
+        13 => open_list_window(hwnd, 3),
+        14 => open_extensions_window(hwnd),
+        36 => tab::print_active(b),
+        24 => unsafe {
+            let msg = format!("Lua Browser {}\n\nNavegador leve com bloqueio de anuncios.\nExtensoes: pasta descompactada com manifest.json (a Chrome Web Store nao instala direto neste motor e popup de extensao nao aparece).", env!("CARGO_PKG_VERSION"));
+            let wv = wide(&msg);
+            let _ = MessageBoxW(Some(hwnd), PCWSTR(wv.as_ptr()), w!("Ajuda e sobre — Lua Browser"), MB_ICONINFORMATION | MB_OK);
+        },
         21 => open_settings_window(hwnd),
         31 => show_find(hwnd, b),
         32 => {
@@ -1768,7 +1856,7 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
             clear_data(b, true);
         }
         30 => unsafe { let _ = DestroyWindow(hwnd); },
-        c if (100..120).contains(&c) => {
+        c if (100..200).contains(&c) => {
             let favs = b.favs.clone();
             if let Some(f) = favs.get((c - 100) as usize) {
                 let url = f.url.clone();
@@ -1823,7 +1911,9 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = DeleteObject(bg.into());
             let bp = CreatePen(PS_SOLID, 1, pal.menu_line);
             let oldp = SelectObject(hdc, bp.into());
+            let oldb = SelectObject(hdc, GetStockObject(NULL_BRUSH).into());
             let _ = Rectangle(hdc, 0, 0, PANEL_W - 1, PANEL_H - 1);
+            let _ = SelectObject(hdc, oldb);
             let _ = SelectObject(hdc, oldp);
             let _ = DeleteObject(bp.into());
 
@@ -1915,7 +2005,7 @@ fn ensure_panel_class() {
             lpfnWndProc: Some(panel_proc),
             hInstance: HINSTANCE(hinst.0),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00FFFFFF)),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0038302B)),
             lpszClassName: w!("VelozPanel"),
             ..Default::default()
         });
@@ -1999,13 +2089,13 @@ fn open_list_window(owner: HWND, kind: i32) {
             hInstance: hinst,
             hIcon: LoadIconW(Some(hinst), PCWSTR(1usize as *const u16)).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00FFFFFF)),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0038302B)),
             lpszClassName: cls,
             ..Default::default()
         }) == 0 {
             let _ = GetLastError();
         }
-        let title = if kind == 1 { "Histórico" } else { "Downloads" };
+        let title = if kind == 1 { "Histórico" } else if kind == 3 { "Favoritos" } else { "Downloads" };
         let wv = wide(title);
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
@@ -2021,7 +2111,11 @@ fn open_list_window(owner: HWND, kind: i32) {
 fn list_items(kind: i32, q: &str) -> Vec<(String, String)> {
     // (rotulo, alvo); q filtra historico por titulo/url
     let ql = q.trim().to_lowercase();
-    if kind == 1 {
+    if kind == 3 {
+        store::load_favorites().into_iter().filter(|e| {
+            ql.is_empty() || e.title.to_lowercase().contains(&ql) || e.url.to_lowercase().contains(&ql)
+        }).map(|e| (format!("{}\n{}", e.title, e.url), e.url)).collect()
+    } else if kind == 1 {
         store::load_history().into_iter().filter(|e| {
             ql.is_empty() || e.title.to_lowercase().contains(&ql) || e.url.to_lowercase().contains(&ql)
         }).map(|e| {
@@ -2060,8 +2154,8 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
 
             // campo de busca so no historico
-            let (lb_y, lb_h) = if kind == 1 { (42, 288) } else { (10, 320) };
-            if kind == 1 {
+            let (lb_y, lb_h) = if kind == 1 || kind == 3 { (42, 288) } else { (10, 320) };
+            if kind == 1 || kind == 3 {
                 if let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("EDIT"), PCWSTR::null(),
                     WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | ES_AUTOHSCROLL as u32),
                     10, 10, 530, 26, Some(hwnd), Some(HMENU(17usize as *mut core::ffi::c_void)), None, None) {
@@ -2082,7 +2176,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let wv = wide(label);
                 let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
             }
-            let (open_lbl, extra_lbl) = if kind == 1 { ("Abrir", "Limpar histórico") } else { ("Abrir arquivo", "Abrir pasta") };
+            let (open_lbl, extra_lbl) = if kind == 1 { ("Abrir", "Limpar histórico") } else if kind == 3 { ("Abrir", "Remover favorito") } else { ("Abrir arquivo", "Abrir pasta") };
             mk_button(hwnd, open_lbl, 10, rr(10, 345, 120, 30));
             mk_button(hwnd, extra_lbl, 11, rr(140, 345, 160, 30));
             mk_button(hwnd, "Fechar", 12, rr(420, 345, 110, 30));
@@ -2109,7 +2203,22 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 11 => {
                     let Some(aux) = list_aux(hwnd) else { return LRESULT(0) };
                     let kind = (*aux).kind;
-                    if kind == 1 {
+                    if kind == 3 {
+                        let sel = SendMessageW(GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default(), LB_GETCURSEL, None, None).0 as i32;
+                        if sel >= 0 {
+                            if let Some(aux) = list_aux(hwnd) {
+                                let target = (&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
+                                let mut favs = store::load_favorites();
+                                favs.retain(|f| f.url != target);
+                                store::save_favorites(&favs);
+                                let owner = GetAncestor(hwnd, GA_PARENT);
+                                if let Some(b) = browser_ptr(owner) {
+                                    (*b).favs = favs;
+                                    refresh_chrome(&mut *b);
+                                }
+                            }
+                        }
+                    } else if kind == 1 {
                         // confirmacao antes de limpar historico
                         let r = MessageBoxW(Some(hwnd),
                             w!("Apagar TODO o histórico de navegação?"),
@@ -2176,7 +2285,7 @@ fn refresh_list(hwnd: HWND) {
         let Some(aux) = list_aux(hwnd) else { return };
         let kind = (*aux).kind;
         // filtro do campo de busca (so historico usa)
-        let q = if kind == 1 {
+        let q = if kind == 1 || kind == 3 {
             let e = GetDlgItem(Some(hwnd), 17).unwrap_or_default();
             if e.is_invalid() { String::new() } else {
                 let mut buf = [0u16; 256];
@@ -2204,7 +2313,7 @@ fn activate_selected(hwnd: HWND) {
         let kind = (*aux).kind;
         let target = (&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
         if target.is_empty() { return; }
-        if kind == 1 {
+        if kind == 1 || kind == 3 {
             let owner = GetAncestor(hwnd, GA_PARENT);
             post_string(owner, WM_VZ_NAVIGATE, target);
         } else {
@@ -2231,6 +2340,7 @@ const ID_SAVE: i32 = 20;
 const ID_CANCEL: i32 = 21;
 const ID_CLEAR: i32 = 22;
 const ID_CLEARDATA: i32 = 23;
+const ID_DEFAULT_BROWSER: i32 = 24;
 
 fn mk_edit(hwnd: HWND, text: &str, id: i32, r: RECT) -> HWND {
     unsafe {
@@ -2283,7 +2393,7 @@ fn open_settings_window(owner: HWND) {
             hInstance: hinst,
             hIcon: LoadIconW(Some(hinst), PCWSTR(1usize as *const u16)).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00FFFFFF)),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0038302B)),
             lpszClassName: cls,
             ..Default::default()
         });
@@ -2291,7 +2401,7 @@ fn open_settings_window(owner: HWND) {
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            CW_USEDEFAULT, CW_USEDEFAULT, 520, 640,
+            CW_USEDEFAULT, CW_USEDEFAULT, 520, 720,
             Some(owner), None, Some(hinst), None,
         ) { Ok(h) => h, Err(_) => { return; } };
 
@@ -2335,6 +2445,9 @@ fn open_settings_window(owner: HWND) {
         mk_button(hwnd, "Limpar cookies e cache", ID_CLEARDATA, rr(270, y, 160, 34));
         mk_button(hwnd, "Apagar todos os dados", ID_CLEAR, rr(270, y + 42, 160, 34));
         mk_static(hwnd, "Apagar todos os dados remove histórico, favoritos, downloads e dados dos sites.", rr(20, y + 48, 460, 34));
+        let def_label = if is_default_browser() { "Lua Browser já é o navegador padrão" } else { "Tornar navegador padrão…" };
+        mk_button(hwnd, def_label, ID_DEFAULT_BROWSER, rr(20, y + 92, 260, 36));
+        mk_static(hwnd, "Abre a tela oficial do Windows para você confirmar. Nada é forçado.", rr(20, y + 134, 460, 20));
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
@@ -2377,6 +2490,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     let _ = DestroyWindow(hwnd);
                 }
                 ID_CANCEL => { let _ = DestroyWindow(hwnd); }
+                ID_DEFAULT_BROWSER => open_default_browser_settings(),
                 ID_CLEARDATA => {
                     let owner = GetAncestor(hwnd, GA_PARENT);
                     if let Some(b) = browser_ptr(owner) {
@@ -2411,6 +2525,275 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
     }
 }
 
+
+// ---------------------------------------------------------------- extensoes (gerenciador)
+// Caminho real do WebView2: pasta descompactada com manifest.json.
+// Chrome Web Store nao instala direto e popup/badge nao aparece (limite motor).
+
+struct ExtAux {
+    ids: Vec<String>,
+    enabled: Vec<bool>,
+}
+
+fn ext_aux(hwnd: HWND) -> Option<*mut ExtAux> {
+    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    if p == 0 { None } else { Some(p as *mut ExtAux) }
+}
+
+fn refresh_extensions(hwnd: HWND) {
+    unsafe {
+        let owner = GetAncestor(hwnd, GA_PARENT);
+        let Some(b) = browser_ptr(owner) else { return };
+        let exts = tab::list_extensions(&*b);
+        let lb = GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default();
+        let _ = SendMessageW(lb, LB_RESETCONTENT, Some(WPARAM(0)), None);
+        let mut ids = Vec::new();
+        let mut enabled = Vec::new();
+        if exts.is_empty() {
+            let wv = wide("Nenhuma extensao instalada ainda.");
+            let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+        }
+        for e in &exts {
+            let label = format!("{} — {}\n{}", if e.name.is_empty() { "Extensao" } else { &e.name },
+                if e.enabled { "ativada" } else { "desativada" }, e.id);
+            let wv = wide(&label);
+            let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+            ids.push(e.id.clone());
+            enabled.push(e.enabled);
+        }
+        if let Some(aux) = ext_aux(hwnd) {
+            (*aux).ids = ids;
+            (*aux).enabled = enabled;
+        }
+    }
+}
+
+/// Seletor de pasta do Windows (IFileOpenDialog, FOS_PICKFOLDERS).
+fn pick_folder(owner: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM};
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        let title = wide("Escolha a pasta da extensao (com manifest.json)");
+        let _ = dlg.SetTitle(PCWSTR(title.as_ptr()));
+        dlg.Show(Some(owner)).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = pw.to_string().ok();
+        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+        text.map(std::path::PathBuf::from)
+    }
+}
+
+fn open_extensions_window(owner: HWND) {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let hinst = HINSTANCE(hinst.0);
+        let cls = w!("LuaExtensions");
+        let _ = RegisterClassExW(&WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(extensions_proc),
+            hInstance: hinst,
+            hIcon: LoadIconW(Some(hinst), PCWSTR(1usize as *const u16)).unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0038302B)),
+            lpszClassName: cls,
+            ..Default::default()
+        });
+        let wv = wide("Extensões — Lua Browser");
+        let hwnd = match CreateWindowExW(
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            CW_USEDEFAULT, CW_USEDEFAULT, 600, 500,
+            Some(owner), None, Some(hinst), None,
+        ) { Ok(h) => h, Err(_) => return };
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = UpdateWindow(hwnd);
+    }
+}
+
+unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let aux = Box::into_raw(Box::new(ExtAux { ids: Vec::new(), enabled: Vec::new() }));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
+            mk_static(hwnd, "Extensões Chromium descompactadas (pasta com manifest.json). A Chrome Web Store não instala direto neste motor e o popup da extensão não aparece — limite do WebView2. Só instale extensão de fonte confiável: ela pode ler as páginas que você abre.", rr(16, 12, 550, 52));
+            let lb = match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("LISTBOX"), PCWSTR::null(),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32),
+                16, 72, 550, 300, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
+                Ok(h) => h, Err(_) => return LRESULT(0),
+            };
+            let _ = SendMessageW(lb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
+            mk_button(hwnd, "Instalar de pasta…", 40, rr(16, 388, 170, 36));
+            mk_button(hwnd, "Ativar/Desativar", 41, rr(196, 388, 150, 36));
+            mk_button(hwnd, "Remover", 42, rr(356, 388, 110, 36));
+            mk_button(hwnd, "Fechar", 43, rr(476, 388, 90, 36));
+            refresh_extensions(hwnd);
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wp.0 & 0xFFFF) as i32;
+            let owner = GetAncestor(hwnd, GA_PARENT);
+            match id {
+                40 => {
+                    if let Some(folder) = pick_folder(hwnd) {
+                        // mostra permissoes declaradas antes de instalar
+                        let manifest = std::fs::read_to_string(folder.join("manifest.json")).unwrap_or_default();
+                        let perms = manifest_permissions(&manifest);
+                        let ask = format!("Instalar a extensao desta pasta?\n\n{}\n\nPermissoes declaradas: {}\n\nExtensao pode ler/alterar paginas. So continue se confiar na fonte.",
+                            folder.display(), if perms.is_empty() { "nenhuma declarada".to_string() } else { perms });
+                        let wv = wide(&ask);
+                        let r = MessageBoxW(Some(hwnd), PCWSTR(wv.as_ptr()), w!("Instalar extensão"), MB_YESNO | MB_ICONWARNING).0;
+                        if r == IDYES.0 as i32 {
+                            if let Some(b) = browser_ptr(owner) {
+                                match tab::add_extension(&*b, &folder) {
+                                    Ok(name) => {
+                                        let m = wide(&format!("Extensao instalada e ativada: {name}\nRecarregue a pagina para ela agir."));
+                                        let _ = MessageBoxW(Some(hwnd), PCWSTR(m.as_ptr()), w!("Extensões"), MB_ICONINFORMATION | MB_OK);
+                                    }
+                                    Err(e) => {
+                                        let m = wide(&e);
+                                        let _ = MessageBoxW(Some(hwnd), PCWSTR(m.as_ptr()), w!("Extensões"), MB_ICONERROR | MB_OK);
+                                    }
+                                }
+                            }
+                            refresh_extensions(hwnd);
+                        }
+                    }
+                }
+                41 | 42 => {
+                    let sel = SendMessageW(GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default(), LB_GETCURSEL, None, None).0 as i32;
+                    if sel >= 0 {
+                        if let Some(aux) = ext_aux(hwnd) {
+                            let eid = (&(*aux).ids).get(sel as usize).cloned().unwrap_or_default();
+                            let en = (&(*aux).enabled).get(sel as usize).copied().unwrap_or(false);
+                            if !eid.is_empty() {
+                                if let Some(b) = browser_ptr(owner) {
+                                    if id == 41 {
+                                        tab::set_extension_enabled(&*b, &eid, !en);
+                                    } else {
+                                        let r = MessageBoxW(Some(hwnd), w!("Remover esta extensao?"), w!("Extensões"), MB_YESNO | MB_ICONWARNING).0;
+                                        if r == IDYES.0 as i32 {
+                                            tab::remove_extension(&*b, &eid);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    refresh_extensions(hwnd);
+                }
+                43 => { let _ = DestroyWindow(hwnd); }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => themed_erase(hwnd, wp),
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+            themed_child(msg, wp, true).unwrap_or(LRESULT(0))
+        }
+        WM_DESTROY => {
+            if let Some(aux) = ext_aux(hwnd) {
+                drop(Box::from_raw(aux));
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// Permissoes declaradas no manifest.json, texto curto para confirmacao.
+fn manifest_permissions(manifest: &str) -> String {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(manifest) else { return String::new() };
+    let mut out: Vec<String> = Vec::new();
+    for key in ["permissions", "host_permissions"] {
+        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Some(t) = item.as_str() {
+                    out.push(t.to_string());
+                }
+            }
+        }
+    }
+    out.truncate(12);
+    out.join(", ")
+}
+
+// ---------------------------------------------------------------- navegador padrao
+// Registra o Lua Browser como candidato (http/https) no usuario e abre a
+// tela oficial do Windows para a pessoa confirmar. Nunca forca a escolha.
+
+fn reg_set_string(path: &str, name: &str, value: &str) {
+    unsafe {
+        use windows::Win32::System::Registry::*;
+        let mut key = HKEY::default();
+        let path_w = wide(path);
+        if RegCreateKeyExW(HKEY_CURRENT_USER, PCWSTR(path_w.as_ptr()), Some(0), PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None).is_ok() {
+            let name_w = wide(name);
+            let val_w = wide(value);
+            let bytes = std::slice::from_raw_parts(val_w.as_ptr() as *const u8, val_w.len() * 2);
+            let _ = RegSetValueExW(key, PCWSTR(name_w.as_ptr()), Some(0), REG_SZ, Some(bytes));
+            let _ = RegCloseKey(key);
+        }
+    }
+}
+
+fn reg_get_string(path: &str, name: &str) -> String {
+    unsafe {
+        use windows::Win32::System::Registry::*;
+        let path_w = wide(path);
+        let name_w = wide(name);
+        let mut buf = [0u16; 512];
+        let mut sz = (buf.len() * 2) as u32;
+        let r = RegGetValueW(HKEY_CURRENT_USER, PCWSTR(path_w.as_ptr()), PCWSTR(name_w.as_ptr()),
+            RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), Some(&mut sz));
+        if r.is_ok() {
+            let n = (sz as usize / 2).saturating_sub(1).min(buf.len());
+            String::from_utf16_lossy(&buf[..n])
+        } else {
+            String::new()
+        }
+    }
+}
+
+pub fn register_default_browser_candidate() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe_s = exe.to_string_lossy().to_string();
+    let cmd = format!("\"{exe_s}\" \"%1\"");
+    let icon = format!("{exe_s},0");
+    // ProgId proprio
+    reg_set_string("Software\\Classes\\LuaBrowserHTML", "", "Lua Browser Document");
+    reg_set_string("Software\\Classes\\LuaBrowserHTML\\DefaultIcon", "", &icon);
+    reg_set_string("Software\\Classes\\LuaBrowserHTML\\shell\\open\\command", "", &cmd);
+    // StartMenuInternet + Capabilities (candidato oficial)
+    let base = "Software\\Clients\\StartMenuInternet\\LuaBrowser";
+    reg_set_string(base, "", "Lua Browser");
+    reg_set_string(&format!("{base}\\DefaultIcon"), "", &icon);
+    reg_set_string(&format!("{base}\\shell\\open\\command"), "", &format!("\"{exe_s}\""));
+    reg_set_string(&format!("{base}\\Capabilities"), "ApplicationName", "Lua Browser");
+    reg_set_string(&format!("{base}\\Capabilities"), "ApplicationDescription", "Navegador leve com bloqueio de anuncios");
+    reg_set_string(&format!("{base}\\Capabilities"), "ApplicationIcon", &icon);
+    reg_set_string(&format!("{base}\\Capabilities\\URLAssociations"), "http", "LuaBrowserHTML");
+    reg_set_string(&format!("{base}\\Capabilities\\URLAssociations"), "https", "LuaBrowserHTML");
+    reg_set_string(&format!("{base}\\Capabilities\\FileAssociations"), ".htm", "LuaBrowserHTML");
+    reg_set_string(&format!("{base}\\Capabilities\\FileAssociations"), ".html", "LuaBrowserHTML");
+    reg_set_string("Software\\RegisteredApplications", "LuaBrowser", &format!("{base}\\Capabilities"));
+}
+
+pub fn is_default_browser() -> bool {
+    reg_get_string("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "ProgId") == "LuaBrowserHTML"
+}
+
+pub fn open_default_browser_settings() {
+    register_default_browser_candidate();
+    // tela oficial do Windows, ja filtrada no Lua Browser quando suportado
+    let _ = std::process::Command::new("explorer")
+        .arg("ms-settings:defaultapps?registeredAppUser=LuaBrowser")
+        .spawn();
+}
+
 // ---------------------------------------------------------------- clique / edit
 
 fn handle_click(hwnd: HWND, b: &mut Browser, l: &Layout, pt: POINT) {
@@ -2437,6 +2820,9 @@ fn handle_click(hwnd: HWND, b: &mut Browser, l: &Layout, pt: POINT) {
             B_HOME => { let h = store::effective_home(&b.settings.home); navigate_active(b, &h); }
             B_FAV => toggle_favorite(b),
             B_DL => open_list_window(hwnd, 2),
+            B_EXT => open_extensions_window(hwnd),
+            B_PROFILE => open_settings_window(hwnd),
+            B_FAVOVER => show_favorites_overflow(hwnd, b),
             B_MENU => show_menu(hwnd, b),
             B_NEWTAB => b.open_tab("", false),
             B_SHIELD => show_shield_panel(hwnd, b),
@@ -2563,6 +2949,13 @@ fn handle_hotkey(hwnd: HWND, b: &mut Browser, vk: u16, mods: u8) {
             x if x == VK_H.0 as u16 => open_list_window(hwnd, 1),
             x if x == VK_J.0 as u16 => open_list_window(hwnd, 2),
             x if x == VK_N.0 as u16 && shift => b.open_tab("", true),
+            x if x == VK_N.0 as u16 => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--nova-janela").spawn();
+                }
+            }
+            x if x == VK_P.0 as u16 => tab::print_active(b),
+            x if x == VK_O.0 as u16 && shift => open_list_window(hwnd, 3),
             x if x == VK_OEM_PLUS.0 as u16 || x == VK_ADD.0 as u16 || x == (b'=' as u16) => zoom_by(b, 1),
             x if x == VK_OEM_MINUS.0 as u16 || x == VK_SUBTRACT.0 as u16 || x == (b'-' as u16) => zoom_by(b, -1),
             x if x == VK_OEM_4.0 as u16 || x == (b'0' as u16) => zoom_reset(b),
@@ -3100,6 +3493,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+        WM_COPYDATA => {
+            // link vindo do Windows (navegador padrao) com janela ja aberta
+            let cds = lp.0 as *const COPYDATASTRUCT;
+            if !cds.is_null() && (*cds).dwData == 0x4C5541 {
+                let bytes = std::slice::from_raw_parts((*cds).lpData as *const u8, (*cds).cbData as usize);
+                let url = String::from_utf8_lossy(bytes).to_string();
+                if let Some(p) = browser_ptr(hwnd) {
+                    (*p).open_tab(&url, false);
+                }
+            }
+            LRESULT(1)
+        }
         WM_VZ_NAVIGATE => {
             let url = take_posted_string(lp);
             if let Some(p) = browser_ptr(hwnd) {
@@ -3471,6 +3876,22 @@ fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Icone da lua gravado em arquivo com nome da versao: atalho apontando
+/// para ele nao sofre o cache de icone do Explorer (era o V antigo quadrado
+/// que ficava na area de trabalho mesmo com o exe novo).
+fn brand_icon_file() -> Option<std::path::PathBuf> {
+    let dir = store::data_dir().join("icons");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("lua-browser-{}.ico", env!("CARGO_PKG_VERSION")));
+    if !path.exists() {
+        let bytes: &[u8] = include_bytes!("../Assets/app.ico");
+        if std::fs::write(&path, bytes).is_err() {
+            return None;
+        }
+    }
+    Some(path)
+}
+
 fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description: &str) -> bool {
     unsafe {
         let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else {
@@ -3480,7 +3901,15 @@ fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description:
         if link.SetPath(PCWSTR(target_w.as_ptr())).is_err() {
             return false;
         }
-        let _ = link.SetIconLocation(PCWSTR(target_w.as_ptr()), 0);
+        match brand_icon_file() {
+            Some(icon) => {
+                let icon_w = wide(&icon.to_string_lossy());
+                let _ = link.SetIconLocation(PCWSTR(icon_w.as_ptr()), 0);
+            }
+            None => {
+                let _ = link.SetIconLocation(PCWSTR(target_w.as_ptr()), 0);
+            }
+        }
         let desc_w = wide(description);
         let _ = link.SetDescription(PCWSTR(desc_w.as_ptr()));
         if let Some(parent) = target.parent() {
@@ -3520,6 +3949,10 @@ fn migrate_brand_shortcuts() {
     if let Some(desktop) = known_folder(&FOLDERID_Desktop) {
         migrate_shortcut(&desktop, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false);
     }
+    unsafe {
+        // avisa o Explorer para reler icones/atalhos migrados
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let pinned = std::path::PathBuf::from(appdata)
             .join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
@@ -3530,7 +3963,12 @@ fn migrate_brand_shortcuts() {
 fn main() {
     // o instalador abre o navegador com este argumento no fim da
     // instalacao; abertura comum e reinicio de atualizacao nao o trazem
-    let post_install_arg = store::has_post_install_arg(std::env::args());
+    let args: Vec<String> = std::env::args().collect();
+    let post_install_arg = store::has_post_install_arg(args.iter().cloned());
+    let new_window_arg = args.iter().any(|a| a == "--nova-janela");
+    let url_arg = args.iter().skip(1).find(|a| {
+        a.starts_with("http://") || a.starts_with("https://") || a.starts_with("file://")
+    }).cloned();
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     // instalou/atualizou: log da versão antiga não fica parecendo erro novo
     {
@@ -3544,10 +3982,17 @@ fn main() {
     adblock::init();
     unsafe { let _ = SetCurrentProcessExplicitAppUserModelID(w!("LuaBrowser")); }
     migrate_brand_shortcuts();
+    register_default_browser_candidate();
 
     unsafe {
         // instancia unica: se ja existe, traz a janela para frente
-        let mtx = CreateMutexW(None, true, w!("VelozBrowserMutex"));
+        let mutex_name = if new_window_arg {
+            format!("LuaBrowserMutex-{}", std::process::id())
+        } else {
+            "VelozBrowserMutex".to_string()
+        };
+        let mutex_w = wide(&mutex_name);
+        let mtx = CreateMutexW(None, true, PCWSTR(mutex_w.as_ptr()));
         if let Ok(h) = mtx {
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 // ja aberto: so traz para frente, sem consumir o
@@ -3559,6 +4004,14 @@ fn main() {
                             let _ = ShowWindow(existing, SW_RESTORE);
                         }
                         let _ = SetForegroundWindow(existing);
+                        if let Some(url) = &url_arg {
+                            let cds = COPYDATASTRUCT {
+                                dwData: 0x4C5541,
+                                cbData: url.len() as u32,
+                                lpData: url.as_ptr() as *mut core::ffi::c_void,
+                            };
+                            let _ = SendMessageW(existing, WM_COPYDATA, None, Some(LPARAM(&cds as *const COPYDATASTRUCT as isize)));
+                        }
                     }
                 }
                 return;
@@ -3576,7 +4029,7 @@ fn main() {
             hInstance: hinst,
             hIcon: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00FFFFFF)),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0038302B)),
             lpszClassName: cls,
             ..Default::default()
         };
@@ -3673,7 +4126,9 @@ fn main() {
         let sess = store::load_session();
         let update_restart = store::take_update_restart();
         let post_install = store::take_post_install_marker() || post_install_arg;
-        match store::startup_action(
+        if let Some(url) = &url_arg {
+            (*bptr).open_tab(url, false);
+        } else { match store::startup_action(
             post_install,
             update_restart,
             (*bptr).settings.restore_session,
@@ -3693,7 +4148,7 @@ fn main() {
             store::StartupAction::Home(home) => {
                 (*bptr).open_tab(&home, false);
             }
-        }
+        } }
 
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);

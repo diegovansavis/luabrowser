@@ -6,12 +6,14 @@ use webview2_com::take_pwstr;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ContentLoadingEventHandler,
     CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CoreWebView2EnvironmentOptions,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     HistoryChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, StateChangedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler,
 };
@@ -99,6 +101,10 @@ fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Enviro
     let mut opts = CoreWebView2EnvironmentOptions::default();
     unsafe {
         opts.set_enable_tracking_prevention(tracking);
+        // Extensoes Chromium descompactadas (pasta com manifest.json).
+        // A Chrome Web Store nao instala direto no WebView2 e popup de
+        // extensao nao tem onde aparecer: limite real do motor.
+        opts.set_are_browser_extensions_enabled(true);
         opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection".into());
     }
     let opts_com: ICoreWebView2EnvironmentOptions = opts.into();
@@ -315,6 +321,13 @@ impl Browser {
             std::mem::forget(h);
         }
 
+        // Fundo padrao do WebView2 na cor do tema ANTES de mostrar/navegar:
+        // sem isto a area da pagina nasce branca e da o clarão ao abrir
+        // e ao trocar de guia no tema escuro.
+        if let Ok(ctl2) = ctl.cast::<ICoreWebView2Controller2>() {
+            let (r, g, b) = if crate::theme_dark() { (0x10, 0x14, 0x1C) } else { (0xF2, 0xF5, 0xFB) };
+            let _ = unsafe { ctl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: r, G: g, B: b }) };
+        }
         let _ = unsafe { ctl.SetIsVisible(is_active) };
         let r = self.content_rect();
         let _ = unsafe { ctl.SetBounds(r) };
@@ -784,7 +797,7 @@ fn html_esc(s: &str) -> String {
 fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
     let dark = crate::theme_dark();
     let (bg, card, text, dim, accent, field, border) = if dark {
-        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#FFB99D", "#161B26", "#2A3346")
+        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#3D63F2", "#161B26", "#2A3346")
     } else {
         ("#F2F5FB", "#FFFFFF", "#1F2433", "#5B6478", "#3D63F2", "#FFFFFF", "#D5DCEA")
     };
@@ -821,7 +834,7 @@ fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
 h1{{font-size:22px;font-weight:600;margin:0 0 4px}}.sub{{color:{dim};font-size:13px;margin-bottom:34px}}\
 .sbox{{display:flex;align-items:center;width:min(560px,86vw);height:52px;background:{field};border:1px solid {border};border-radius:26px;padding:0 8px 0 20px;box-shadow:0 4px 18px rgba(20,30,60,.08)}}\
 .sbox input{{flex:1;border:0;outline:0;background:transparent;color:{text};font-size:15px;font-family:inherit}}\
-.sbox button{{width:38px;height:38px;border:0;border-radius:50%;background:{accent};color:#fff;font-size:17px;cursor:pointer}}\
+.sbox button{{width:38px;height:38px;border:0;border-radius:50%;background:{accent};color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none}}\
 .grid{{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-top:44px;max-width:640px}}\
 .tile{{display:flex;flex-direction:column;align-items:center;width:92px;text-decoration:none;color:{text}}}\
 .av{{width:46px;height:46px;border-radius:12px;background:{card};border:1px solid {border};display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:600;color:{accent};margin-bottom:8px}}\
@@ -830,7 +843,7 @@ h1{{font-size:22px;font-weight:600;margin:0 0 4px}}.sub{{color:{dim};font-size:1
 .foot{{position:fixed;bottom:14px;font-size:11px;color:{dim}}}\
 </style></head><body><div class='logo'><svg viewBox='0 0 100 100' aria-label='Lua Browser'><circle cx='50' cy='50' r='50' fill='#171E4D'/><path d='M58 14a30 30 0 1 0 24 43A34 34 0 0 1 58 14z' fill='#E9C46A'/><path d='M27 66h46l-7 8H35z' fill='#fff'/><path d='M14 82c12-8 24 6 36-2s24 6 36-2' fill='none' stroke='#E9C46A' stroke-width='3' stroke-linecap='round'/><path d='M14 90c12-8 24 6 36-2s24 6 36-2' fill='none' stroke='#fff' stroke-width='3' stroke-linecap='round'/></svg></div><h1>Lua Browser</h1>\
 <div class='sub'>Busca ou digite um endereço na barra acima</div>\
-<form class='sbox' id='f'><input id='q' placeholder='Pesquisar ou digitar endereço' autocomplete='off' spellcheck='false' autofocus><button type='submit'>→</button></form>\
+<form class='sbox' id='f'><input id='q' placeholder='Pesquisar ou digitar endereço' autocomplete='off' spellcheck='false' autofocus><button type='submit' aria-label='Pesquisar' title='Pesquisar'><svg viewBox='0 0 24 24' width='19' height='19' fill='none' stroke='#fff' stroke-width='2.4' stroke-linecap='round'><circle cx='10.5' cy='10.5' r='6.5'/><path d='M15.5 15.5 L21 21'/></svg></button></form>\
 {tiles_html}<div class='foot'>Escudo de anúncios ativo · Nada de rastreador à toa</div>\
 <script>\
 document.getElementById('f').addEventListener('submit',function(e){{e.preventDefault();\
@@ -856,7 +869,7 @@ fn error_page_url(bad: &str) -> String {
     };
     let dark = crate::theme_dark();
     let (bg, card, fg, dim, accent, accent2) = if dark {
-        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#FFB99D", "#B18CFF")
+        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#3D63F2", "#B18CFF")
     } else {
         ("#F2F5FB", "#FFFFFF", "#1F2433", "#5B6478", "#3D63F2", "#7C5CFF")
     };
@@ -960,4 +973,200 @@ fn unique_path(p: &std::path::Path) -> std::path::PathBuf {
         }
     }
     p.to_path_buf()
+}
+
+
+// ---------------------------------------------------------------- extensoes
+// Suporte real do WebView2: extensao Chromium DESCOMPACTADA (pasta com
+// manifest.json) instalada no perfil, persistente, ativar/desativar/remover.
+// Nao ha instalacao direta da Chrome Web Store nem popup/badge da extensao
+// (o WebView2 nao tem essa interface) — isso e limite do motor, nao escolha.
+
+#[derive(Clone, Debug)]
+pub struct ExtInfo {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+fn profile7(b: &Browser) -> Option<ICoreWebView2Profile7> {
+    let t = b.tabs.iter().find(|t| !t.private && t.webview.is_some())?;
+    let w = t.webview.as_ref()?;
+    let w13 = w.cast::<ICoreWebView2_13>().ok()?;
+    let profile = unsafe { w13.Profile() }.ok()?;
+    profile.cast::<ICoreWebView2Profile7>().ok()
+}
+
+/// Lista extensoes instaladas no perfil (sincrono via espera com bombeamento).
+pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
+    let Some(p7) = profile7(b) else { return Vec::new() };
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<ExtInfo>>));
+    let slot2 = slot.clone();
+    let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+        move |_r: windows::core::Result<()>, list: Option<ICoreWebView2BrowserExtensionList>| {
+            let mut out = Vec::new();
+            if let Some(list) = list {
+                let mut count = 0u32;
+                let _ = unsafe { list.Count(&mut count) };
+                for i in 0..count {
+                    if let Ok(ext) = unsafe { list.GetValueAtIndex(i) } {
+                        let mut idp = PWSTR::null();
+                        let id = if unsafe { ext.Id(&mut idp) }.is_ok() { take_pwstr(idp) } else { String::new() };
+                        let mut np = PWSTR::null();
+                        let name = if unsafe { ext.Name(&mut np) }.is_ok() { take_pwstr(np) } else { String::new() };
+                        let mut en = BOOL(0);
+                        let enabled = unsafe { ext.IsEnabled(&mut en) }.is_ok() && en.as_bool();
+                        out.push(ExtInfo { id, name, enabled });
+                    }
+                }
+            }
+            *slot2.lock().unwrap() = Some(out);
+            Ok(())
+        },
+    ));
+    if unsafe { p7.GetBrowserExtensions(&h) }.is_err() {
+        return Vec::new();
+    }
+    std::mem::forget(h);
+    for _ in 0..200 {
+        if let Some(v) = slot.lock().unwrap().take() {
+            return v;
+        }
+        pump_messages();
+    }
+    Vec::new()
+}
+
+fn pump_messages() {
+    unsafe {
+        let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+        if windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+            &mut msg, None, 0, 0,
+            windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+        ).as_bool() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+            windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// Instala extensao descompactada da pasta (manifest.json na raiz da pasta).
+/// Retorna Ok(nome) ou Err(mensagem curta para a pessoa).
+pub fn add_extension(b: &Browser, folder: &std::path::Path) -> Result<String, String> {
+    if !folder.join("manifest.json").is_file() {
+        return Err("A pasta escolhida nao tem manifest.json na raiz. Escolha a pasta da extensao descompactada.".into());
+    }
+    let Some(p7) = profile7(b) else {
+        return Err("Motor nao liberou extensoes neste perfil.".into());
+    };
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<String, String>>));
+    let slot2 = slot.clone();
+    let h = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+        move |r: windows::core::Result<()>, ext: Option<ICoreWebView2BrowserExtension>| {
+            let res = match r {
+                Ok(()) => {
+                    let name = ext.and_then(|e| {
+                        let mut np = PWSTR::null();
+                        if unsafe { e.Name(&mut np) }.is_ok() { Some(take_pwstr(np)) } else { None }
+                    }).unwrap_or_else(|| "Extensao".into());
+                    Ok(name)
+                }
+                Err(e) => Err(format!("O motor recusou a extensao ({e:?}). Confira se e extensao Chromium valida e tente de novo.")),
+            };
+            *slot2.lock().unwrap() = Some(res);
+            Ok(())
+        },
+    ));
+    let path_w = wide(&folder.to_string_lossy());
+    if let Err(e) = unsafe { p7.AddBrowserExtension(PCWSTR(path_w.as_ptr()), &h) } {
+        return Err(format!("Nao foi possivel instalar ({e:?})."));
+    }
+    std::mem::forget(h);
+    for _ in 0..400 {
+        if let Some(v) = slot.lock().unwrap().take() {
+            return v;
+        }
+        pump_messages();
+    }
+    Err("Instalacao demorou demais. Confira a lista de extensoes.".into())
+}
+
+fn find_extension(b: &Browser, id: &str) -> Option<ICoreWebView2BrowserExtension> {
+    let p7 = profile7(b)?;
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<ICoreWebView2BrowserExtension>>));
+    let slot2 = slot.clone();
+    let wanted = id.to_string();
+    let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+        move |_r: windows::core::Result<()>, list: Option<ICoreWebView2BrowserExtensionList>| {
+            let mut found = None;
+            if let Some(list) = list {
+                let mut count = 0u32;
+                let _ = unsafe { list.Count(&mut count) };
+                for i in 0..count {
+                    if let Ok(ext) = unsafe { list.GetValueAtIndex(i) } {
+                        let mut idp = PWSTR::null();
+                        let eid = if unsafe { ext.Id(&mut idp) }.is_ok() { take_pwstr(idp) } else { String::new() };
+                        if eid == wanted {
+                            found = Some(ext);
+                            break;
+                        }
+                    }
+                }
+            }
+            *slot2.lock().unwrap() = Some(found);
+            Ok(())
+        },
+    ));
+    if unsafe { p7.GetBrowserExtensions(&h) }.is_err() {
+        return None;
+    }
+    std::mem::forget(h);
+    for _ in 0..200 {
+        if let Some(v) = slot.lock().unwrap().take() {
+            return v;
+        }
+        pump_messages();
+    }
+    None
+}
+
+pub fn set_extension_enabled(b: &Browser, id: &str, enabled: bool) -> bool {
+    let Some(ext) = find_extension(b, id) else { return false };
+    let h = BrowserExtensionEnableCompletedHandler::create(Box::new(
+        |_r: windows::core::Result<()>| Ok(()),
+    ));
+    let ok = unsafe { ext.Enable(enabled, &h) }.is_ok();
+    std::mem::forget(h);
+    ok
+}
+
+pub fn remove_extension(b: &Browser, id: &str) -> bool {
+    let Some(ext) = find_extension(b, id) else { return false };
+    let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(
+        |_r: windows::core::Result<()>| Ok(()),
+    ));
+    let ok = unsafe { ext.Remove(&h) }.is_ok();
+    std::mem::forget(h);
+    ok
+}
+
+/// Imprimir a pagina da aba ativa (dialogo do proprio motor).
+pub fn print_active(b: &Browser) {
+    if let Some(t) = b.active_tab() {
+        if let Some(w) = &t.webview {
+            if let Ok(w16) = w.cast::<ICoreWebView2_16>() {
+                let _ = unsafe { w16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) };
+                return;
+            }
+            // reserva: window.print() da pagina
+            let script = wide("window.print()");
+            let h = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(
+                |_r: windows::core::Result<()>, _j: String| Ok(()),
+            ));
+            let _ = unsafe { w.ExecuteScript(PCWSTR(script.as_ptr()), &h) };
+            std::mem::forget(h);
+        }
+    }
 }

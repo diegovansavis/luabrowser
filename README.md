@@ -18,7 +18,9 @@ Navegador leve e rápido para Windows, baseado em **Chromium** (motor WebView2 d
 - **Página de erro** própria com "Tentar de novo" e "Voltar" — nunca tela branca
 - **Sessão restaurada** ao reabrir
 - **Privacidade**: tracking prevention, não rastrear, limpar cookies/cache/dados; nada de guardar senha, cartão ou dado pessoal
-- **Menu principal** completo com versão real, alinhado ao botão sem sair da tela
+- **Menu principal** completo e escuro legível: nova aba/janela/anônima, histórico, downloads, favoritos, extensões, barra de favoritos, buscar na página, imprimir, zoom, configurações, limpar cookies/cache, ajuda e sair
+- **Extensões Chromium descompactadas**: gerenciador com instalar de pasta (manifest.json), permissões mostradas antes, ativar/desativar e remover. Limite real do motor WebView2: a Chrome Web Store não instala direto e popup/badge da extensão não aparece
+- **Navegador padrão**: registrado como candidato http/https; em Configurações, botão abre a tela oficial do Windows para confirmar (nada forçado)
 - **Atualização automática** via releases do GitHub: janela escura arredondada com notas numeradas, progresso com porcentagem e botão grande em pílula (sem "Depois")
 - **Log de erros** discreto em `%LOCALAPPDATA%\VelozBrowser\log.txt` (só erros, sem endereços nem dados pessoais)
 
