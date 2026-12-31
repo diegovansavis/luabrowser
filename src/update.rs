@@ -22,7 +22,7 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const MANIFEST_URL: &str =
-    "https://github.com/diegovansavis/velozbrowser/releases/latest/download/manifest.json";
+    "https://github.com/diegovansavis/luabrowser/releases/latest/download/manifest.json";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Checagem leve e frequente: PC fica na energia, manifesto é pequeno.
 pub const CHECK_INTERVAL_SECS: u64 = 30;
@@ -440,9 +440,12 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         if f.size == 0
             || f.sha256.len() != 64
             || !f.sha256.chars().all(|c| c.is_ascii_hexdigit())
-            || !f
+            || !(f
                 .url
-                .starts_with("https://github.com/diegovansavis/velozbrowser/releases/download/")
+                .starts_with("https://github.com/diegovansavis/luabrowser/releases/download/")
+                || f.url.starts_with(
+                    "https://github.com/diegovansavis/velozbrowser/releases/download/",
+                ))
         {
             return Err(format!("manifest.json inválido para {req}"));
         }
@@ -509,7 +512,7 @@ pub fn check_available(hwnd_raw: isize) {
         // Manifesto gerado pela automação antiga não traz notas: busca as
         // notas numeradas da etiqueta exata da versão, sem API do GitHub.
         let notes_url = format!(
-            "https://raw.githubusercontent.com/diegovansavis/velozbrowser/v{version}/Installer/release-notes.md"
+            "https://raw.githubusercontent.com/diegovansavis/luabrowser/v{version}/Installer/release-notes.md"
         );
         get_bytes(
             &notes_url,

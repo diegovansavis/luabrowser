@@ -1,3 +1,2 @@
-1. O navegador agora se chama Lua Browser.
-2. Novo ícone redondo de lua navegando no programa, instalador, atalhos, janela e barra de tarefas.
-3. Suas abas, favoritos, histórico, configurações e downloads foram mantidos.
+1. O navegador agora se chama Lua Browser em tudo: link de download, instalador e atualizações.
+2. Quem já tinha instalado atualiza sozinho, sem perder abas, favoritos nem histórico.

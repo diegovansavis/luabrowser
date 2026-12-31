@@ -1,6 +1,6 @@
 #define MyAppName "Lua Browser"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.7"
+  #define MyAppVersion "1.4.8"
 #endif
 #define MyAppPublisher "Lua Browser"
 #define MyAppExeName "velozbrowser.exe"
@@ -88,7 +88,7 @@ begin
     '  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
     '  $hdr = @{ "User-Agent" = "LuaBrowser-Installer"; "Cache-Control" = "no-cache" }' + #13#10 +
     '  $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()' + #13#10 +
-    '  $manifestUrl = "https://github.com/diegovansavis/velozbrowser/releases/latest/download/manifest.json?check=$stamp"' + #13#10 +
+    '  $manifestUrl = "https://github.com/diegovansavis/luabrowser/releases/latest/download/manifest.json?check=$stamp"' + #13#10 +
     '  $manifest = $null; $lastError = $null' + #13#10 +
     '  for ($i = 1; $i -le 3 -and $null -eq $manifest; $i++) {' + #13#10 +
     '    try { $manifest = Invoke-RestMethod -Uri $manifestUrl -Headers $hdr -TimeoutSec 20 } catch { $lastError = $_; if ($i -lt 3) { Start-Sleep -Milliseconds 800 } }' + #13#10 +
@@ -100,7 +100,7 @@ begin
     '  foreach ($name in $required) {' + #13#10 +
     '    $f = @($manifest.files | Where-Object { $_.name -eq $name }) | Select-Object -First 1' + #13#10 +
     '    if ($null -eq $f) { throw "Manifesto sem $name." }' + #13#10 +
-    '    if (-not ([string]$f.url).StartsWith("https://github.com/diegovansavis/velozbrowser/releases/download/")) { throw "Endereco invalido para $name." }' + #13#10 +
+    '    if (-not (([string]$f.url).StartsWith("https://github.com/diegovansavis/luabrowser/releases/download/") -or ([string]$f.url).StartsWith("https://github.com/diegovansavis/velozbrowser/releases/download/"))) { throw "Endereco invalido para $name." }' + #13#10 +
     '    $dst = Join-Path $stage $name' + #13#10 +
     '    $done = $false; $lastError = $null' + #13#10 +
     '    for ($i = 1; $i -le 3 -and -not $done; $i++) {' + #13#10 +
