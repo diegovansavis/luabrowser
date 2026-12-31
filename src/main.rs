@@ -1,4 +1,4 @@
-//! VelozBrowser - navegador leve baseado em WebView2 (Chromium da Microsoft).
+//! Lua Browser - navegador leve baseado em WebView2 (Chromium da Microsoft).
 //! Janela e chrome desenhados com Win32/GDI; cada aba e um controller WebView2.
 #![windows_subsystem = "windows"]
 
@@ -22,7 +22,8 @@ use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, IPersistFile};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -64,7 +65,7 @@ const ID_FINDCOUNT: i32 = 74;
 // marrom/apagada que aparecia quando os hexadecimais eram lidos ao contrario.
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | (g << 8) | (b << 16)) }
 
-// identidade visual do VelozBrowser: azul eletrico + acento violeta.
+// identidade visual do Lua Browser: azul eletrico + acento violeta.
 // tema claro
 const C_LIGHT: Theme = Theme {
     chrome: rgb(0xEE, 0xF1, 0xF7), chrome2: rgb(0xE4, 0xE9, 0xF2), tab: rgb(0xD8, 0xDF, 0xEB), tab_act: rgb(0xFF, 0xFF, 0xFF),
@@ -979,7 +980,7 @@ pub fn refresh_chrome(b: &mut Browser) {
         sync_anim_timer(b.hwnd, b);
         // titulo da janela segue a aba ativa
         if let Some(t) = b.active_tab() {
-            let title = if t.title.is_empty() { "VelozBrowser".to_string() } else { format!("{} - VelozBrowser", t.title) };
+            let title = if t.title.is_empty() { "Lua Browser".to_string() } else { format!("{} - Lua Browser", t.title) };
             let wv = wide(&title);
             let _ = SetWindowTextW(b.hwnd, PCWSTR(wv.as_ptr()));
         }
@@ -1762,7 +1763,7 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
         22 => { clear_data(b, false); }
         23 => {
             unsafe {
-                let _ = MessageBoxW(Some(hwnd), w!("Apagar histórico, downloads, cookies e cache de todas as abas?"), w!("VelozBrowser"), MB_ICONWARNING | MB_YESNO);
+                let _ = MessageBoxW(Some(hwnd), w!("Apagar histórico, downloads, cookies e cache de todas as abas?"), w!("Lua Browser"), MB_ICONWARNING | MB_YESNO);
             }
             clear_data(b, true);
         }
@@ -2286,7 +2287,7 @@ fn open_settings_window(owner: HWND) {
             lpszClassName: cls,
             ..Default::default()
         });
-        let wv = wide("Configurações — VelozBrowser");
+        let wv = wide("Configurações — Lua Browser");
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -2957,7 +2958,7 @@ fn show_update_dialog(owner: HWND) {
             notes: info.notes,
             warn,
         }));
-        let title = wide("VelozBrowser — atualização obrigatória");
+        let title = wide("Lua Browser — atualização obrigatória");
         let dlg = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
             w!("VelozUpdate"),
@@ -3455,6 +3456,77 @@ fn default_window_rect() -> (i32, i32, i32, i32) {
     (CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800)
 }
 
+
+/// A atualizacao automatica troca so o executavel e nao roda o instalador.
+/// Por isso o proprio Lua Browser migra os atalhos antigos na abertura:
+/// Menu Iniciar sempre, area de trabalho/barra de tarefas so se ja havia
+/// atalho antigo (nao cria atalho que a pessoa nao pediu). Dados, pasta de
+/// instalacao e canal de atualizacao continuam os mesmos por compatibilidade.
+fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
+    unsafe {
+        let pw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let text = pw.to_string().ok();
+        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+        text.map(std::path::PathBuf::from)
+    }
+}
+
+fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description: &str) -> bool {
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else {
+            return false;
+        };
+        let target_w = wide(&target.to_string_lossy());
+        if link.SetPath(PCWSTR(target_w.as_ptr())).is_err() {
+            return false;
+        }
+        let _ = link.SetIconLocation(PCWSTR(target_w.as_ptr()), 0);
+        let desc_w = wide(description);
+        let _ = link.SetDescription(PCWSTR(desc_w.as_ptr()));
+        if let Some(parent) = target.parent() {
+            let dir_w = wide(&parent.to_string_lossy());
+            let _ = link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()));
+        }
+        let Ok(file) = link.cast::<IPersistFile>() else {
+            return false;
+        };
+        let path_w = wide(&path.to_string_lossy());
+        file.Save(PCWSTR(path_w.as_ptr()), true).is_ok()
+    }
+}
+
+fn migrate_shortcut(dir: &std::path::Path, old_name: &str, new_name: &str, target: &std::path::Path, always: bool) {
+    let old = dir.join(old_name);
+    let new = dir.join(new_name);
+    if !always && !old.exists() && !new.exists() {
+        return;
+    }
+    if write_shortcut(&new, target, "Lua Browser") && old != new {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+fn migrate_brand_shortcuts() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let Some(programs) = known_folder(&FOLDERID_Programs) {
+        migrate_shortcut(&programs, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, true);
+        if let Some(dir) = exe.parent() {
+            let uninstall = dir.join("unins000.exe");
+            if uninstall.exists() {
+                migrate_shortcut(&programs, "Desinstalar o VelozBrowser.lnk", "Desinstalar o Lua Browser.lnk", &uninstall, true);
+            }
+        }
+    }
+    if let Some(desktop) = known_folder(&FOLDERID_Desktop) {
+        migrate_shortcut(&desktop, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let pinned = std::path::PathBuf::from(appdata)
+            .join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
+        migrate_shortcut(&pinned, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false);
+    }
+}
+
 fn main() {
     // o instalador abre o navegador com este argumento no fim da
     // instalacao; abertura comum e reinicio de atualizacao nao o trazem
@@ -3470,6 +3542,8 @@ fn main() {
         }
     }
     adblock::init();
+    unsafe { let _ = SetCurrentProcessExplicitAppUserModelID(w!("LuaBrowser")); }
+    migrate_brand_shortcuts();
 
     unsafe {
         // instancia unica: se ja existe, traz a janela para frente
@@ -3511,7 +3585,7 @@ fn main() {
             return;
         }
 
-        let title = wide("VelozBrowser");
+        let title = wide("Lua Browser");
         // restaura tamanho/posicao salvos (se validos e ainda visiveis).
         // Se a posicao gravada nao aparece direito em nenhum monitor
         // (tela desconectada, valor antigo corrompido), abre centralizado.
@@ -3532,7 +3606,7 @@ fn main() {
             Ok(b) => b,
             Err(e) => {
                 log_error(&format!("Browser::new: {e}"));
-                let _ = MessageBoxW(Some(hwnd), PCWSTR(wide(&format!("Falha ao iniciar o navegador:\n{e}")).as_ptr()), w!("VelozBrowser"), MB_ICONERROR);
+                let _ = MessageBoxW(Some(hwnd), PCWSTR(wide(&format!("Falha ao iniciar o navegador:\n{e}")).as_ptr()), w!("Lua Browser"), MB_ICONERROR);
                 return;
             }
         };

@@ -5,7 +5,7 @@ $pub  = Join-Path $here 'publish'
 # versao do Cargo.toml
 $toml = Get-Content (Join-Path $root 'Cargo.toml') -Raw
 if ($toml -match '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { $ver = $Matches[1] } else { throw 'Versao nao encontrada no Cargo.toml' }
-Write-Host "Versao do VelozBrowser: $ver"
+Write-Host "Versao do Lua Browser: $ver"
 
 # cargo precisa do dlltool/windres do MSYS2 no PATH (windows-sys gnu + icone)
 $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe"
@@ -36,5 +36,5 @@ if (-not $iscc) { throw 'ISCC.exe do Inno Setup nao encontrado.' }
 if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
 
 $setup = Join-Path $here "Output\VelozBrowser-Setup-$ver.exe"
-Copy-Item $setup (Join-Path $here "..\VelozBrowser-Setup-$ver.exe") -Force
+Copy-Item $setup (Join-Path $here "..\LuaBrowser-Setup-$ver.exe") -Force
 Write-Host "Instalador gerado: $setup"

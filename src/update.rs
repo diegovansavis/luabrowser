@@ -107,7 +107,7 @@ fn wide_local(s: &str) -> Vec<u16> {
 
 fn http_session() -> *mut core::ffi::c_void {
     unsafe {
-        let ua = wide_local("VelozBrowser");
+        let ua = wide_local("Lua Browser");
         let s = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -300,7 +300,7 @@ fn download_verified_file(
         }
         return Err("WinHttpOpenRequest".into());
     }
-    let hdrs = wide_local("User-Agent: VelozBrowser\r\n");
+    let hdrs = wide_local("User-Agent: Lua Browser\r\n");
     let hdr_slice = &hdrs[..hdrs.len() - 1];
     let res = unsafe {
         WinHttpSendRequest(h, Some(hdr_slice), None, 0, 0, 0)
@@ -373,7 +373,7 @@ fn download_verified_file(
 
 /// GET simples reutilizável (adblock, sugestões etc). Devolve o corpo.
 pub fn http_get(url: &str, max: usize) -> Result<Vec<u8>, String> {
-    get_bytes(url, Some("User-Agent: VelozBrowser\r\n"), max)
+    get_bytes(url, Some("User-Agent: Lua Browser\r\n"), max)
 }
 
 fn parse_version(tag: &str) -> Vec<u64> {
@@ -476,7 +476,7 @@ pub fn check_available(hwnd_raw: isize) {
     }
     let bytes = match get_bytes(
         &manifest_url_no_cache(),
-        Some("User-Agent: VelozBrowser\r\nCache-Control: no-cache\r\n"),
+        Some("User-Agent: Lua Browser\r\nCache-Control: no-cache\r\n"),
         512 * 1024,
     ) {
         Ok(b) => b,
@@ -513,7 +513,7 @@ pub fn check_available(hwnd_raw: isize) {
         );
         get_bytes(
             &notes_url,
-            Some("User-Agent: VelozBrowser\r\nCache-Control: no-cache\r\n"),
+            Some("User-Agent: Lua Browser\r\nCache-Control: no-cache\r\n"),
             64 * 1024,
         )
         .ok()

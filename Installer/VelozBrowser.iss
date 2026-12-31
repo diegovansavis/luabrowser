@@ -1,8 +1,8 @@
-#define MyAppName "VelozBrowser"
+#define MyAppName "Lua Browser"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.6"
+  #define MyAppVersion "1.4.7"
 #endif
-#define MyAppPublisher "VelozBrowser"
+#define MyAppPublisher "Lua Browser"
 #define MyAppExeName "velozbrowser.exe"
 
 [Setup]
@@ -12,7 +12,7 @@ AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 ; navegador e por usuario: nao pede administrador
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={localappdata}\Programs\VelozBrowser
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -32,7 +32,7 @@ RestartApplications=no
 ShowLanguageDialog=no
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductName={#MyAppName}
-VersionInfoDescription=VelozBrowser - Instalador pequeno (baixa do GitHub)
+VersionInfoDescription=Lua Browser - Instalador pequeno (baixa do GitHub)
 VersionInfoCopyright={#MyAppPublisher}
 
 [Languages]
@@ -46,6 +46,11 @@ Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDesc
 ; e mostra erro de verdade se a copia falhar, sem concluir pela metade.
 Source: "{tmp}\vz_stage\velozbrowser.exe"; DestDir: "{app}"; Flags: external ignoreversion
 Source: "{tmp}\vz_stage\WebView2Loader.dll"; DestDir: "{app}"; Flags: external ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{autoprograms}\VelozBrowser.lnk"
+Type: files; Name: "{autoprograms}\Desinstalar o VelozBrowser.lnk"
+Type: files; Name: "{autodesktop}\VelozBrowser.lnk"
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "Navegador leve e rapido"
@@ -81,7 +86,7 @@ begin
     '$ErrorActionPreference = "Stop"' + #13#10 +
     'try {' + #13#10 +
     '  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
-    '  $hdr = @{ "User-Agent" = "VelozBrowser-Installer"; "Cache-Control" = "no-cache" }' + #13#10 +
+    '  $hdr = @{ "User-Agent" = "LuaBrowser-Installer"; "Cache-Control" = "no-cache" }' + #13#10 +
     '  $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()' + #13#10 +
     '  $manifestUrl = "https://github.com/diegovansavis/velozbrowser/releases/latest/download/manifest.json?check=$stamp"' + #13#10 +
     '  $manifest = $null; $lastError = $null' + #13#10 +

@@ -1,4 +1,4 @@
-//! Dados locais do VelozBrowser: favoritos, historico, downloads e ajustes.
+//! Dados locais do Lua Browser: favoritos, historico, downloads e ajustes.
 //! Tudo em %LOCALAPPDATA%\VelozBrowser\ como JSON simples.
 
 use serde::{Deserialize, Serialize};
@@ -103,7 +103,15 @@ pub fn load_downloads() -> Vec<DownloadEntry> {
 pub fn downloads_dir() -> PathBuf {
     let custom = read_json::<Settings>("settings.json").downloads_dir;
     let d = if custom.trim().is_empty() {
-        PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads").join("VelozBrowser")
+        let downloads = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads");
+        let lua = downloads.join("Lua Browser");
+        let antiga = downloads.join("VelozBrowser");
+        // Renomeia a pasta padrao antiga uma vez, sem apagar nem duplicar
+        // downloads. Se as duas existirem, nao mistura: usa a nova.
+        if !lua.exists() && antiga.is_dir() {
+            let _ = fs::rename(&antiga, &lua);
+        }
+        lua
     } else {
         PathBuf::from(custom.trim())
     };
@@ -174,7 +182,7 @@ pub fn dl_label(path: &str) -> String {
 
 // ---------------------------------------------------------------- ajustes
 
-/// Página inicial padrão do VelozBrowser.
+/// Página inicial padrão do Lua Browser.
 pub const GOOGLE_HOME: &str = "https://www.google.com/";
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-//! Escudo do VelozBrowser: bloqueio de anuncios/rastreadores com listas abertas
+//! Escudo do Lua Browser: bloqueio de anuncios/rastreadores com listas abertas
 //! atualizadas pela internet (EasyList, EasyPrivacy e lista de YouTube).
 //! Rede: regras ||host^ e curingas; cosmetico: regras dominio##seletor viram CSS.
 
@@ -109,7 +109,7 @@ pub fn load_off_sites() {
     }
 }
 
-/// Regras proprias do VelozBrowser para endpoints de anuncio do YouTube
+/// Regras proprias do Lua Browser para endpoints de anuncio do YouTube
 /// que as listas abertas nao cobrem com regras de caminho simples.
 const YT_EXTRA: &str = "\
 ||youtube.com/pagead/

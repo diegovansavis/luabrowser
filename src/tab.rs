@@ -350,7 +350,7 @@ impl Browser {
             wire_adblock(&webview, id, bptr);
         }
 
-        // aba sem URL = pagina de nova guia propria do VelozBrowser
+        // aba sem URL = pagina de nova guia propria do Lua Browser
         let target = if self.tabs[idx].url.is_empty() {
             self.newtab_url()
         } else {
@@ -688,7 +688,7 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         std::mem::forget(h);
     }
 
-    // DownloadStarting -> salva em Downloads\VelozBrowser sem dialogo
+    // DownloadStarting -> salva em Downloads\Lua Browser sem dialogo
     // (evento existe a partir do ICoreWebView2_4)
     if let Ok(wv4) = webview.cast::<ICoreWebView2_4>() {
         let h = DownloadStartingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2DownloadStartingEventArgs>| {
@@ -780,7 +780,7 @@ fn html_esc(s: &str) -> String {
 }
 
 /// Pagina de nova guia: logo, busca em destaque e favoritos em mosaico.
-/// Identidade propria do VelozBrowser; tema segue a configuracao.
+/// Identidade propria do Lua Browser; tema segue a configuracao.
 fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
     let dark = crate::theme_dark();
     let (bg, card, text, dim, accent, field, border) = if dark {
@@ -817,7 +817,7 @@ fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
 <!--VZ_NTP-->\
 <style>\
 *{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:{bg};color:{text};font-family:'Segoe UI',system-ui,sans-serif}}\
-.logo{{width:64px;height:64px;border-radius:18px;background:linear-gradient(135deg,{accent},#7C5CFF);display:flex;align-items:center;justify-content:center;color:#fff;font-size:34px;font-weight:700;box-shadow:0 8px 24px rgba(61,99,242,.35);margin-bottom:14px}}\
+.logo{{width:76px;height:76px;border-radius:50%;background:#171E4D;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(23,30,77,.35);margin-bottom:14px;overflow:hidden}}.logo svg{{width:76px;height:76px;display:block}}\
 h1{{font-size:22px;font-weight:600;margin:0 0 4px}}.sub{{color:{dim};font-size:13px;margin-bottom:34px}}\
 .sbox{{display:flex;align-items:center;width:min(560px,86vw);height:52px;background:{field};border:1px solid {border};border-radius:26px;padding:0 8px 0 20px;box-shadow:0 4px 18px rgba(20,30,60,.08)}}\
 .sbox input{{flex:1;border:0;outline:0;background:transparent;color:{text};font-size:15px;font-family:inherit}}\
@@ -828,7 +828,7 @@ h1{{font-size:22px;font-weight:600;margin:0 0 4px}}.sub{{color:{dim};font-size:1
 .nm{{font-size:12px;color:{dim};max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}\
 .hint{{color:{dim};font-size:13px;max-width:380px;text-align:center;line-height:1.5}}\
 .foot{{position:fixed;bottom:14px;font-size:11px;color:{dim}}}\
-</style></head><body><div class='logo'>V</div><h1>VelozBrowser</h1>\
+</style></head><body><div class='logo'><svg viewBox='0 0 100 100' aria-label='Lua Browser'><circle cx='50' cy='50' r='50' fill='#171E4D'/><path d='M58 14a30 30 0 1 0 24 43A34 34 0 0 1 58 14z' fill='#E9C46A'/><path d='M27 66h46l-7 8H35z' fill='#fff'/><path d='M14 82c12-8 24 6 36-2s24 6 36-2' fill='none' stroke='#E9C46A' stroke-width='3' stroke-linecap='round'/><path d='M14 90c12-8 24 6 36-2s24 6 36-2' fill='none' stroke='#fff' stroke-width='3' stroke-linecap='round'/></svg></div><h1>Lua Browser</h1>\
 <div class='sub'>Busca ou digite um endereço na barra acima</div>\
 <form class='sbox' id='f'><input id='q' placeholder='Pesquisar ou digitar endereço' autocomplete='off' spellcheck='false' autofocus><button type='submit'>→</button></form>\
 {tiles_html}<div class='foot'>Escudo de anúncios ativo · Nada de rastreador à toa</div>\
