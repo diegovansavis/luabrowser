@@ -231,6 +231,12 @@ pub struct Settings {
     pub chrome_import_prompted: bool,
     #[serde(default)]
     pub chrome_auto_imported: bool,
+    #[serde(default)]
+    pub browser_import_done: bool,
+    #[serde(default)]
+    pub browser_import_prompt_version: u32,
+    #[serde(default)]
+    pub browser_import_source: String,
     #[serde(default = "yes")]
     pub offer_passwords: bool,
 }
@@ -266,6 +272,9 @@ impl Default for Settings {
             high_contrast: false,
             chrome_import_prompted: false,
             chrome_auto_imported: false,
+            browser_import_done: false,
+            browser_import_prompt_version: 0,
+            browser_import_source: String::new(),
             offer_passwords: true,
         }
     }
@@ -283,65 +292,224 @@ pub fn save_settings(s: &Settings) {
 }
 
 
-// ---------------------------------------------------------------- favoritos importados / pastas
-pub fn chrome_bookmarks_path() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("Google").join("Chrome").join("User Data");
-    let mut candidates = vec![base.join("Default").join("Bookmarks")];
-    if let Ok(rd) = fs::read_dir(&base) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("Profile ") { candidates.push(e.path().join("Bookmarks")); }
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
+// ---------------------------------------------------------------- importacao de navegadores
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportKind { Chromium, Firefox, InternetExplorer }
+#[derive(Clone, Debug)]
+pub struct ImportSource {
+    pub id: String,
+    pub name: String,
+    pub profile: String,
+    pub kind: ImportKind,
+    pub path: PathBuf,       // Bookmarks (Chromium), places.sqlite (Firefox) ou pasta Favorites (IE)
+    pub profile_dir: PathBuf,
+    pub favorite_count: usize,
 }
-fn collect_chrome(node: &serde_json::Value, folder: &str, out: &mut Vec<Favorite>) {
-    let typ = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if typ == "url" {
-        if let Some(url) = node.get("url").and_then(|v| v.as_str()) {
-            if url.starts_with("http://") || url.starts_with("https://") {
-                out.push(Favorite{title:if name.is_empty(){url.into()}else{name.into()},url:url.into(),folder:folder.into()});
-            }
-        }
-        return;
-    }
-    let next = if folder.is_empty() { name.to_string() } else if name.is_empty() { folder.to_string() } else { format!("{folder} / {name}") };
-    if let Some(children)=node.get("children").and_then(|v|v.as_array()) {
-        for c in children { collect_chrome(c,&next,out); }
-    }
+#[derive(Clone, Copy, Default)]
+pub struct ImportOptions { pub favorites: bool, pub history: bool, pub search_engine: bool }
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ImportResult { pub favorites: usize, pub history: usize, pub search_engine: bool }
+
+fn env_path(name:&str)->PathBuf{PathBuf::from(std::env::var(name).unwrap_or_default())}
+fn profile_dirs(base:&PathBuf)->Vec<PathBuf>{
+    let mut v=Vec::new(); let d=base.join("Default"); if d.is_dir(){v.push(d);}
+    if let Ok(rd)=fs::read_dir(base){let mut ps:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()&&p.file_name().map(|n|n.to_string_lossy().starts_with("Profile ")).unwrap_or(false)).collect();ps.sort();v.extend(ps);}
+    v
 }
-pub fn parse_chrome_bookmarks(text:&str)->Vec<Favorite>{
-    let Ok(v)=serde_json::from_str::<serde_json::Value>(text) else{return Vec::new()};
+fn chromium_source(id:&str,name:&str,base:PathBuf)->Option<ImportSource>{
+    let mut best:Option<ImportSource>=None;
+    for dir in profile_dirs(&base){
+        let path=dir.join("Bookmarks"); if !path.is_file(){continue;}
+        let count=fs::read_to_string(&path).map(|t|parse_chrome_bookmarks(&t).len()).unwrap_or(0);
+        let profile=dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
+        let src=ImportSource{id:id.into(),name:name.into(),profile,kind:ImportKind::Chromium,path,profile_dir:dir,favorite_count:count};
+        if best.as_ref().map(|b|count>b.favorite_count).unwrap_or(true){best=Some(src);}
+    }
+    best
+}
+fn firefox_sources(roaming:&PathBuf)->Vec<ImportSource>{
+    let base=roaming.join("Mozilla").join("Firefox").join("Profiles"); let mut out=Vec::new();
+    if let Ok(rd)=fs::read_dir(&base){let mut dirs:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();dirs.sort();
+        for dir in dirs{let path=dir.join("places.sqlite");if path.is_file(){
+            let count=parse_firefox_bookmarks(&path).map(|v|v.len()).unwrap_or(0);
+            out.push(ImportSource{id:"firefox".into(),name:"Firefox".into(),profile:dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default(),kind:ImportKind::Firefox,path,profile_dir:dir,favorite_count:count});
+        }}
+    }
+    out.sort_by_key(|s|std::cmp::Reverse(s.favorite_count)); out.truncate(1); out
+}
+fn ie_favorites(dir:&PathBuf)->Vec<Favorite>{
+    fn walk(base:&PathBuf,dir:&PathBuf,out:&mut Vec<Favorite>){
+        if let Ok(rd)=fs::read_dir(dir){let mut es:Vec<_>=rd.flatten().map(|e|e.path()).collect();es.sort();
+            for p in es{if p.is_dir(){walk(base,&p,out);}else if p.extension().map(|e|e.eq_ignore_ascii_case("url")).unwrap_or(false){
+                if let Ok(t)=fs::read_to_string(&p){for line in t.lines(){if let Some(url)=line.strip_prefix("URL="){let url=url.trim();if url.starts_with("http://")||url.starts_with("https://"){
+                    let folder=p.parent().and_then(|x|x.strip_prefix(base).ok()).map(|x|x.to_string_lossy().replace('\\'," / ")).unwrap_or_default();
+                    out.push(Favorite{title:p.file_stem().map(|n|n.to_string_lossy().to_string()).unwrap_or_else(||url.into()),url:url.into(),folder});
+                }}}}
+            }}}
+    }
+    let mut out=Vec::new();walk(dir,dir,&mut out);out
+}
+pub fn detect_import_sources_in(local:&PathBuf,roaming:&PathBuf,user:&PathBuf)->Vec<ImportSource>{
     let mut out=Vec::new();
-    if let Some(bar)=v.pointer("/roots/bookmark_bar") {
-        if let Some(children)=bar.get("children").and_then(|x|x.as_array()) {
-            for c in children { collect_chrome(c,"", &mut out); }
-        }
-    }
+    for (id,name,rel) in [
+        ("chrome","Google Chrome",vec!["Google","Chrome","User Data"]),
+        ("edge","Microsoft Edge",vec!["Microsoft","Edge","User Data"]),
+        ("brave","Brave",vec!["BraveSoftware","Brave-Browser","User Data"]),
+    ]{let mut base=local.clone();for r in rel{base.push(r);}if let Some(s)=chromium_source(id,name,base){out.push(s);}}
+    out.extend(firefox_sources(roaming));
+    let fav=user.join("Favorites");
+    if fav.is_dir(){let count=ie_favorites(&fav).len();if count>0{out.push(ImportSource{id:"ie".into(),name:"Internet Explorer (favoritos antigos)".into(),profile:String::new(),kind:ImportKind::InternetExplorer,path:fav.clone(),profile_dir:fav,favorite_count:count});}}
     out
 }
+pub fn detect_import_sources()->Vec<ImportSource>{detect_import_sources_in(&env_path("LOCALAPPDATA"),&env_path("APPDATA"),&env_path("USERPROFILE"))}
+pub fn chrome_bookmarks_path()->Option<PathBuf>{detect_import_sources().into_iter().find(|s|s.id=="chrome").map(|s|s.path)}
+
+fn collect_chrome(node:&serde_json::Value,folder:&str,out:&mut Vec<Favorite>){
+    let typ=node.get("type").and_then(|v|v.as_str()).unwrap_or("");
+    let name=node.get("name").and_then(|v|v.as_str()).unwrap_or("").trim();
+    if typ=="url"{if let Some(url)=node.get("url").and_then(|v|v.as_str()){if url.starts_with("http://")||url.starts_with("https://"){
+        out.push(Favorite{title:if name.is_empty(){url.into()}else{name.into()},url:url.into(),folder:folder.into()});}}return;}
+    let next=if folder.is_empty(){name.to_string()}else if name.is_empty(){folder.to_string()}else{format!("{folder} / {name}")};
+    if let Some(children)=node.get("children").and_then(|v|v.as_array()){for c in children{collect_chrome(c,&next,out);}}
+}
+pub fn parse_chrome_bookmarks(text:&str)->Vec<Favorite>{
+    let Ok(v)=serde_json::from_str::<serde_json::Value>(text)else{return Vec::new()};
+    let mut out=Vec::new();
+    // Barra primeiro, na ordem exata. Se a barra estiver vazia mas houver
+    // "Outros favoritos", eles entram em pastas para nao sumirem.
+    if let Some(children)=v.pointer("/roots/bookmark_bar/children").and_then(|x|x.as_array()){for c in children{collect_chrome(c,"",&mut out);}}
+    if out.is_empty(){for root in ["other","synced"]{if let Some(children)=v.pointer(&format!("/roots/{root}/children")).and_then(|x|x.as_array()){for c in children{collect_chrome(c,"Outros favoritos",&mut out);}}}}
+    dedupe_favorites(out)
+}
+fn dedupe_favorites(v:Vec<Favorite>)->Vec<Favorite>{let mut out:Vec<Favorite>=Vec::new();for f in v{if !out.iter().any(|x|x.url==f.url&&x.folder==f.folder){out.push(f);}}out}
+
+fn copied_sqlite(path:&PathBuf)->Result<PathBuf,String>{
+    let dir=data_dir().join("import-tmp");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+    let dst=dir.join(format!("import-{}.sqlite",now()));
+    fs::copy(path,&dst).map_err(|e|e.to_string())?;
+    for suf in ["-wal","-shm"]{let src=PathBuf::from(format!("{}{}",path.display(),suf));if src.is_file(){let _=fs::copy(src,PathBuf::from(format!("{}{}",dst.display(),suf)));}}
+    Ok(dst)
+}
+fn with_sqlite_copy<T>(path:&PathBuf,f:impl FnOnce(&rusqlite::Connection)->Result<T,String>)->Result<T,String>{
+    let copy=copied_sqlite(path)?;
+    let r=(||{let conn=rusqlite::Connection::open_with_flags(&copy,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;f(&conn)})();
+    let _=fs::remove_file(&copy);for suf in ["-wal","-shm"]{let _=fs::remove_file(PathBuf::from(format!("{}{}",copy.display(),suf)));}
+    r
+}
+pub fn parse_firefox_bookmarks(path:&PathBuf)->Result<Vec<Favorite>,String>{
+    with_sqlite_copy(path,|conn|{
+        let mut stmt=conn.prepare("WITH RECURSIVE tree(id,title,folder,ord) AS (SELECT b.id,b.title,'',b.position FROM moz_bookmarks b WHERE b.parent=(SELECT id FROM moz_bookmarks WHERE guid='toolbar_____') UNION ALL SELECT b.id,b.title,CASE WHEN t.folder='' THEN COALESCE((SELECT title FROM moz_bookmarks WHERE id=b.parent),'') ELSE t.folder||' / '||COALESCE((SELECT title FROM moz_bookmarks WHERE id=b.parent),'') END,b.position FROM moz_bookmarks b JOIN tree t ON b.parent=t.id) SELECT b.title,p.url,t.folder FROM tree t JOIN moz_bookmarks b ON b.id=t.id JOIN moz_places p ON p.id=b.fk WHERE b.type=1 AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%') ORDER BY t.ord,b.position").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok(Favorite{title:r.get::<_,Option<String>>(0)?.unwrap_or_default(),url:r.get(1)?,folder:r.get::<_,Option<String>>(2)?.unwrap_or_default()})).map_err(|e|e.to_string())?;
+        let mut out=Vec::new();for r in rows{let mut f=r.map_err(|e|e.to_string())?;if f.title.trim().is_empty(){f.title=f.url.clone();}out.push(f);}
+        Ok(dedupe_favorites(out))
+    })
+}
+fn source_favorites(src:&ImportSource)->Result<Vec<Favorite>,String>{
+    match src.kind{
+        ImportKind::Chromium=>Ok(parse_chrome_bookmarks(&fs::read_to_string(&src.path).map_err(|e|e.to_string())?)),
+        ImportKind::Firefox=>parse_firefox_bookmarks(&src.path),
+        ImportKind::InternetExplorer=>Ok(ie_favorites(&src.path)),
+    }
+}
+fn source_history(src:&ImportSource)->Vec<HistoryEntry>{
+    match src.kind{
+        ImportKind::Chromium=>{
+            let path=src.profile_dir.join("History");if !path.is_file(){return Vec::new();}
+            with_sqlite_copy(&path,|conn|{let mut st=conn.prepare("SELECT url,title,last_visit_time FROM urls WHERE url LIKE 'http%' ORDER BY last_visit_time DESC LIMIT 2000").map_err(|e|e.to_string())?;
+                let rows=st.query_map([],|r|{let chrome_ts:i64=r.get(2)?;let ts=if chrome_ts>11644473600000000{((chrome_ts-11644473600000000)/1000000)as u64}else{0};Ok(HistoryEntry{url:r.get(0)?,title:r.get::<_,Option<String>>(1)?.unwrap_or_default(),ts})}).map_err(|e|e.to_string())?;
+                let mut o=Vec::new();for r in rows{o.push(r.map_err(|e|e.to_string())?);}Ok(o)}).unwrap_or_default()
+        }
+        ImportKind::Firefox=>with_sqlite_copy(&src.path,|conn|{let mut st=conn.prepare("SELECT url,title,last_visit_date FROM moz_places WHERE url LIKE 'http%' AND last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT 2000").map_err(|e|e.to_string())?;
+            let rows=st.query_map([],|r|{let us:i64=r.get::<_,Option<i64>>(2)?.unwrap_or(0);Ok(HistoryEntry{url:r.get(0)?,title:r.get::<_,Option<String>>(1)?.unwrap_or_default(),ts:(us/1000000).max(0)as u64})}).map_err(|e|e.to_string())?;
+            let mut o=Vec::new();for r in rows{o.push(r.map_err(|e|e.to_string())?);}Ok(o)}).unwrap_or_default(),
+        ImportKind::InternetExplorer=>Vec::new(),
+    }
+}
+fn search_template(name:&str)->Option<String>{
+    let n=name.to_lowercase();
+    if n.contains("google"){Some("https://www.google.com/search?q={q}".into())}
+    else if n.contains("bing"){Some("https://www.bing.com/search?q={q}".into())}
+    else if n.contains("duckduckgo"){Some("https://duckduckgo.com/?q={q}".into())}
+    else if n.contains("brave"){Some("https://search.brave.com/search?q={q}".into())}
+    else if n.contains("yahoo"){Some("https://search.yahoo.com/search?p={q}".into())}
+    else{None}
+}
+fn source_search_engine(src:&ImportSource)->Option<String>{
+    match src.kind{
+        ImportKind::Chromium=>{
+            let text=fs::read_to_string(src.profile_dir.join("Preferences")).ok()?;
+            let v:serde_json::Value=serde_json::from_str(&text).ok()?;
+            let d=v.pointer("/default_search_provider_data/template_url_data")?;
+            if let Some(url)=d.get("url").and_then(|x|x.as_str()){if url.contains("{searchTerms}"){return Some(url.replace("{searchTerms}","{q}"));}}
+            search_template(d.get("short_name").and_then(|x|x.as_str()).unwrap_or(""))
+        }
+        ImportKind::Firefox=>{
+            let text=fs::read_to_string(src.profile_dir.join("prefs.js")).ok()?;
+            for line in text.lines(){if line.contains("browser.search.defaultenginename"){return search_template(line);}}
+            None
+        }
+        ImportKind::InternetExplorer=>None,
+    }
+}
+pub fn merge_history(imported:Vec<HistoryEntry>)->usize{
+    let mut merged=load_history();let before=merged.len();
+    for e in imported{if !merged.iter().any(|x|x.url==e.url){merged.push(e);}}
+    merged.sort_by_key(|e|std::cmp::Reverse(e.ts));merged.truncate(2000);
+    let added=merged.len().saturating_sub(before);write_json("history.json",&merged);added
+}
+pub fn import_from_source(src:&ImportSource,opt:ImportOptions)->Result<ImportResult,String>{
+    let mut result=ImportResult::default();
+    if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);}
+    if opt.history{result.history=merge_history(source_history(src));}
+    if opt.search_engine{if let Some(t)=source_search_engine(src){let mut s=load_settings();s.search_engine=t;save_settings(&s);result.search_engine=true;}}
+    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=2;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
+    Ok(result)
+}
 pub fn import_chrome_favorites()->Result<usize,String>{
-    let path=chrome_bookmarks_path().ok_or("Chrome nao encontrado neste PC")?;
-    let text=fs::read_to_string(path).map_err(|e|e.to_string())?;
-    Ok(merge_favorites(parse_chrome_bookmarks(&text)))
+    let src=detect_import_sources().into_iter().find(|s|s.id=="chrome").ok_or("Chrome nao encontrado neste PC")?;
+    Ok(import_from_source(&src,ImportOptions{favorites:true,history:false,search_engine:false})?.favorites)
 }
 pub fn parse_bookmarks_html(text:&str)->Vec<Favorite>{
-    let mut out=Vec::new(); let low=text.to_lowercase(); let mut pos=0;
-    while let Some(i)=low[pos..].find("href=\"") {
-        let start=pos+i+6; let Some(end)=text[start..].find('"') else{break};
-        let url=&text[start..start+end];
-        let after=&text[start+end..]; let title=after.split('>').nth(1).and_then(|x|x.split('<').next()).unwrap_or(url).trim();
-        if url.starts_with("http") { out.push(Favorite{title:if title.is_empty(){url.into()}else{title.into()},url:url.into(),folder:String::new()}); }
-        pos=start+end+1;
-    } out
+    let mut out=Vec::new();let low=text.to_lowercase();let mut pos=0;
+    while let Some(i)=low[pos..].find("href=\""){let start=pos+i+6;let Some(end)=text[start..].find('"')else{break};let url=&text[start..start+end];let after=&text[start+end..];let title=after.split('>').nth(1).and_then(|x|x.split('<').next()).unwrap_or(url).trim();
+        if url.starts_with("http"){out.push(Favorite{title:if title.is_empty(){url.into()}else{title.into()},url:url.into(),folder:String::new()});}pos=start+end+1;}
+    dedupe_favorites(out)
 }
 pub fn merge_favorites(imported:Vec<Favorite>)->usize{
-    let existing=load_favorites(); let mut merged=imported.clone();
-    for f in existing { if !merged.iter().any(|x|x.url==f.url && x.folder==f.folder){merged.push(f);} }
-    let added=merged.len().saturating_sub(load_favorites().len());
-    save_favorites(&merged); added.max(imported.len().min(merged.len()))
+    let existing=load_favorites();let mut merged=dedupe_favorites(imported);
+    for f in existing{if !merged.iter().any(|x|x.url==f.url&&x.folder==f.folder){merged.push(f);}}
+    let n=merged.len();save_favorites(&merged);n
 }
+#[cfg(test)]
+mod import_tests{
+    use super::*;
+    #[test]fn chromium_bar_order_folder_and_best_profile(){
+        let root=std::env::temp_dir().join(format!("lua-import-test-{}",now()));
+        let local=root.join("local");let chrome=local.join("Google/Chrome/User Data");
+        fs::create_dir_all(chrome.join("Default")).unwrap();fs::create_dir_all(chrome.join("Profile 1")).unwrap();
+        fs::write(chrome.join("Default/Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[]}}}"#).unwrap();
+        fs::write(chrome.join("Profile 1/Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a.example"},{"name":"Pasta","type":"folder","children":[{"name":"B","type":"url","url":"https://b.example"}]}]}}}"#).unwrap();
+        let edge=local.join("Microsoft/Edge/User Data/Default");fs::create_dir_all(&edge).unwrap();
+        fs::write(edge.join("Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"E","type":"url","url":"https://e.example"}]}}}"#).unwrap();
+        let src=detect_import_sources_in(&local,&root.join("roaming"),&root.join("user"));
+        assert_eq!(src.len(),2);assert_eq!(src[0].profile,"Profile 1");assert_eq!(src[0].favorite_count,2);
+        let f=parse_chrome_bookmarks(&fs::read_to_string(&src[0].path).unwrap());assert_eq!(f[0].title,"A");assert_eq!(f[1].folder,"Pasta");
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn firefox_toolbar_and_ie_fixture(){
+        let root=std::env::temp_dir().join(format!("lua-ff-test-{}",now()));
+        let prof=root.join("roaming/Mozilla/Firefox/Profiles/abc.default");fs::create_dir_all(&prof).unwrap();
+        {let c=rusqlite::Connection::open(prof.join("places.sqlite")).unwrap();
+         c.execute_batch("CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT,last_visit_date INTEGER);CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,parent INTEGER,position INTEGER,title TEXT,guid TEXT);INSERT INTO moz_places VALUES(1,'https://f.example','F',1000000);INSERT INTO moz_bookmarks VALUES(1,2,NULL,0,0,'','root________'),(2,2,NULL,1,0,'','toolbar_____'),(3,1,1,2,0,'F','x');").unwrap();}
+        let fav=root.join("user/Favorites/Pasta");fs::create_dir_all(&fav).unwrap();fs::write(fav.join("Site.url"),"[InternetShortcut]\nURL=https://i.example\n").unwrap();
+        let src=detect_import_sources_in(&root.join("local"),&root.join("roaming"),&root.join("user"));
+        assert_eq!(src.len(),2);assert_eq!(src[0].name,"Firefox");assert_eq!(src[0].favorite_count,1);assert_eq!(src[1].favorite_count,1);
+        assert_eq!(ie_favorites(&root.join("user/Favorites"))[0].folder,"Pasta");
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}
+}
+
 // ---------------------------------------------------------------- permissoes por site
 #[derive(Clone,Serialize,Deserialize,Default)]
 pub struct SitePermission{pub origin:String,pub kind:String,pub allow:bool}
@@ -356,7 +524,6 @@ pub fn load_passwords()->Vec<SavedPassword>{read_json("passwords.json")}
 pub fn save_password_entry(origin:&str,username:&str,secret_b64:&str){let mut v=load_passwords();v.retain(|p|!(p.origin==origin&&p.username==username));v.push(SavedPassword{origin:origin.into(),username:username.into(),secret_b64:secret_b64.into()});write_json("passwords.json",&v);}
 pub fn remove_password(origin:&str,username:&str){let mut v=load_passwords();v.retain(|p|!(p.origin==origin&&p.username==username));write_json("passwords.json",&v);}
 #[cfg(test)]
-mod import_tests{use super::*;#[test]fn chrome_bar_order_folder(){let j=r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a.example"},{"name":"Pasta","type":"folder","children":[{"name":"B","type":"url","url":"https://b.example"}]}]}}}"#;let f=parse_chrome_bookmarks(j);assert_eq!(f.len(),2);assert_eq!(f[0].title,"A");assert_eq!(f[1].folder,"Pasta");}#[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}}
 
 // ---------------------------------------------------------------- sessoes
 // Abas abertas na ultima saida (restore_session).

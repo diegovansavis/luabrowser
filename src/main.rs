@@ -2136,12 +2136,12 @@ fn open_list_window(owner: HWND, kind: i32) {
         }) == 0 {
             let _ = GetLastError();
         }
-        let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",_=>"Downloads"};
+        let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",6=>"Importar de outro navegador — Lua Browser",_=>"Downloads"};
         let wv = wide(title);
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            CW_USEDEFAULT, CW_USEDEFAULT, 560, 420,
+            CW_USEDEFAULT, CW_USEDEFAULT, 560, if kind==6{500}else{420},
             Some(owner), None, Some(hinst), Some(kind as usize as *const core::ffi::c_void),
         ) { Ok(h) => h, Err(_) => return };
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -2152,7 +2152,12 @@ fn open_list_window(owner: HWND, kind: i32) {
 fn list_items(kind: i32, q: &str) -> Vec<(String, String)> {
     // (rotulo, alvo); q filtra historico por titulo/url
     let ql = q.trim().to_lowercase();
-    if kind == 4 {
+    if kind == 6 {
+        store::detect_import_sources().into_iter().map(|src|{
+            let profile=if src.profile.is_empty(){String::new()}else{format!(" · perfil {}",src.profile)};
+            (format!("{}{}\n{} favorito(s) na barra",src.name,profile,src.favorite_count),src.id)
+        }).collect()
+    } else if kind == 4 {
         store::load_passwords().into_iter().filter(|e| ql.is_empty() || e.origin.to_lowercase().contains(&ql) || e.username.to_lowercase().contains(&ql)).map(|e|(format!("{}\n{} — senha protegida pelo Windows",e.origin,e.username),format!("{}\u{1}{}",e.origin,e.username))).collect()
     } else if kind == 5 {
         store::load_permissions().into_iter().filter(|e| ql.is_empty() || e.origin.to_lowercase().contains(&ql)).map(|e|(format!("{} — {}\n{}",e.origin,e.kind,if e.allow{"Permitido"}else{"Bloqueado"}),format!("{}\u{1}{}",e.origin,e.kind))).collect()
@@ -2181,6 +2186,7 @@ fn list_items(kind: i32, q: &str) -> Vec<(String, String)> {
 struct ListAux {
     kind: i32,
     targets: Vec<String>,
+    sources: Vec<store::ImportSource>,
 }
 
 fn list_aux(hwnd: HWND) -> Option<*mut ListAux> {
@@ -2195,12 +2201,17 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let kind = (*cs).lpCreateParams as usize as i32;
             let items = list_items(kind, "");
             let targets: Vec<String> = items.iter().map(|(_, t)| t.clone()).collect();
-            let aux = Box::into_raw(Box::new(ListAux { kind, targets }));
+            let sources = if kind==6 { store::detect_import_sources() } else { Vec::new() };
+            let aux = Box::into_raw(Box::new(ListAux { kind, targets, sources }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
 
             // campo de busca so no historico
-            let (lb_y, lb_h) = if kind != 2 { (42, 288) } else { (10, 320) };
-            if kind != 2 {
+            let (lb_y, lb_h) = if kind == 6 { (76, 210) } else if kind != 2 { (42, 288) } else { (10, 320) };
+            if kind == 6 {
+                mk_static(hwnd, "De qual navegador você quer importar? Login no Google não sincroniza o navegador.", rr(10,10,530,36));
+                mk_static(hwnd, "Escolha um navegador detectado neste PC. Senhas não são importadas.", rr(10,44,530,24));
+            }
+            if kind != 2 && kind != 6 {
                 if let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("EDIT"), PCWSTR::null(),
                     WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | ES_AUTOHSCROLL as u32),
                     10, 10, 530, 26, Some(hwnd), Some(HMENU(17usize as *mut core::ffi::c_void)), None, None) {
@@ -2221,12 +2232,28 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let wv = wide(label);
                 let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
             }
-            let (open_lbl, extra_lbl) = match kind {1=>("Abrir","Limpar histórico"),3=>("Abrir","Remover favorito"),4=>("Abrir site","Remover senha"),5=>("Abrir site","Remover permissão"),_=>("Abrir arquivo","Abrir pasta")};
+            let (open_lbl, extra_lbl) = match kind {1=>("Abrir","Limpar histórico"),3=>("Abrir","Remover favorito"),4=>("Abrir site","Remover senha"),5=>("Abrir site","Remover permissão"),6=>("Importar selecionado","Agora não"),_=>("Abrir arquivo","Abrir pasta")};
+            if kind == 6 {
+                // checkboxes padrao: favoritos + historico + buscador
+                for (id,label,y) in [(20,"Favoritos da barra (ordem e pastas)",300),(21,"Histórico",330),(22,"Mecanismo de pesquisa",360)] {
+                    let wv=wide(label);
+                    if let Ok(cb)=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|BS_AUTOCHECKBOX as u32),10,y,360,24,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){
+                        let _=SendMessageW(cb,BM_SETCHECK,Some(WPARAM(BST_CHECKED.0 as usize)),None);
+                        let f=make_font(12);let _=SendMessageW(cb,WM_SETFONT,Some(WPARAM(f.0 as usize)),Some(LPARAM(1)));
+                    }
+                }
+                mk_button(hwnd, open_lbl, 10, rr(10, 405, 190, 36));
+                mk_button(hwnd, extra_lbl, 11, rr(215, 405, 130, 36));
+                mk_button(hwnd, "Fechar", 12, rr(420, 405, 110, 36));
+                let lb2=GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default();
+                let _=SendMessageW(lb2,LB_SETCURSEL,Some(WPARAM(0)),None);
+            } else {
             mk_button(hwnd, open_lbl, 10, rr(10, 345, 120, 30));
             mk_button(hwnd, extra_lbl, 11, rr(140, 345, 160, 30));
             mk_button(hwnd, "Fechar", 12, rr(420, 345, 110, 30));
+            }
             if kind == 3 {
-                mk_button(hwnd, "Importar do Chrome", 16, rr(310, 345, 150, 30));
+                mk_button(hwnd, "Importar navegador", 16, rr(310, 345, 150, 30));
                 mk_button(hwnd, "Importar HTML", 18, rr(310, 385, 150, 30));
                 mk_button(hwnd, "Editar nome/pasta", 19, rr(140, 385, 160, 30));
             }
@@ -2247,6 +2274,20 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if id == ID_LIST && notif == LBN_DBLCLK as i32 {
                 activate_selected(hwnd);
                 return LRESULT(0);
+            }
+            if let Some(aux)=list_aux(hwnd) {
+                if (*aux).kind==6 {
+                    match id {
+                        10 => { import_selected_browser(hwnd); }
+                        11 | 12 => {
+                            let mut st=store::load_settings();
+                            if !st.browser_import_done { st.browser_import_prompt_version=2; store::save_settings(&st); }
+                            let _=DestroyWindow(hwnd);
+                        }
+                        _ => {}
+                    }
+                    return LRESULT(0);
+                }
             }
             match id {
                 10 => activate_selected(hwnd),
@@ -2341,7 +2382,7 @@ fn refresh_list(hwnd: HWND) {
         let Some(aux) = list_aux(hwnd) else { return };
         let kind = (*aux).kind;
         // filtro do campo de busca (so historico usa)
-        let q = if kind != 2 {
+        let q = if kind != 2 && kind != 6 {
             let e = GetDlgItem(Some(hwnd), 17).unwrap_or_default();
             if e.is_invalid() { String::new() } else {
                 let mut buf = [0u16; 256];
@@ -2369,7 +2410,9 @@ fn activate_selected(hwnd: HWND) {
         let kind = (*aux).kind;
         let target = (&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
         if target.is_empty() { return; }
-        if kind == 1 || kind == 3 || kind == 4 || kind == 5 {
+        if kind == 6 {
+            import_selected_browser(hwnd);
+        } else if kind == 1 || kind == 3 || kind == 4 || kind == 5 {
             let owner = GetAncestor(hwnd, GA_PARENT);
             post_string(owner, WM_VZ_NAVIGATE, target.split('\u{1}').next().unwrap_or(&target).to_string());
         } else {
@@ -2390,11 +2433,39 @@ fn share_active(hwnd:HWND,b:&mut Browser){let url=b.active_tab().map(|t|t.url.cl
  use windows::Win32::System::Memory::{GlobalAlloc,GlobalLock,GlobalUnlock,GMEM_MOVEABLE};
  if OpenClipboard(Some(hwnd)).is_ok(){let _=EmptyClipboard();let wv=wide(&url);if let Ok(h)=GlobalAlloc(GMEM_MOVEABLE,wv.len()*2){let ptr=GlobalLock(h) as *mut u16;std::ptr::copy_nonoverlapping(wv.as_ptr(),ptr,wv.len());let _=GlobalUnlock(h);let _=SetClipboardData(13,Some(HANDLE(h.0)));}let _=CloseClipboard();}
  let msg=wide("Link copiado. Cole onde quiser compartilhar.");let _=MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),w!("Compartilhar"),MB_ICONINFORMATION|MB_OK);}}
-fn import_chrome_ui(hwnd:HWND){unsafe{
- let r=MessageBoxW(Some(hwnd),w!("Importar favoritos da barra do Chrome instalado neste PC?\n\nMantem ordem e pastas. Nao usa sua conta Google nem senha."),w!("Importar do Chrome"),MB_YESNO|MB_ICONQUESTION).0;
- if r!=IDYES.0 as i32{return;}
- match store::import_chrome_favorites(){Ok(n)=>{let m=wide(&format!("Favoritos importados para a barra. Total processado: {n}."));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONINFORMATION|MB_OK);}Err(e)=>{let m=wide(&format!("Nao consegui importar: {e}"));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONERROR|MB_OK);}}
+fn import_selected_browser(hwnd:HWND){unsafe{
+    let sel=SendMessageW(GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default(),LB_GETCURSEL,None,None).0 as i32;
+    let Some(aux)=list_aux(hwnd)else{return};
+    if sel<0 || sel as usize>=(*aux).sources.len(){
+        let _=MessageBoxW(Some(hwnd),w!("Escolha um navegador da lista para importar."),w!("Importar"),MB_ICONINFORMATION|MB_OK);return;
+    }
+    let src=(*aux).sources[sel as usize].clone();
+    let opt=store::ImportOptions{favorites:check_val(hwnd,20),history:check_val(hwnd,21),search_engine:check_val(hwnd,22)};
+    if !opt.favorites && !opt.history && !opt.search_engine{
+        let _=MessageBoxW(Some(hwnd),w!("Marque pelo menos uma opção para importar."),w!("Importar"),MB_ICONINFORMATION|MB_OK);return;
+    }
+    match store::import_from_source(&src,opt){
+        Ok(r)=>{
+            let owner=GetAncestor(hwnd,GA_PARENT);
+            if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites();(*b).settings=store::load_settings();refresh_chrome(&mut *b);}
+            let m=wide(&format!("Importado do {}.\n\nFavoritos na barra: {}\nHistórico: {}\nBuscador: {}\n\nSenhas não foram importadas.",src.name,r.favorites,r.history,if r.search_engine{"importado"}else{"mantido"}));
+            let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Importação concluída"),MB_ICONINFORMATION|MB_OK);
+            let _=DestroyWindow(hwnd);
+        }
+        Err(e)=>{let m=wide(&format!("Não consegui importar do {}: {e}",src.name));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Importar"),MB_ICONERROR|MB_OK);}
+    }
 }}
+fn import_browser_ui(owner:HWND){
+    if store::detect_import_sources().is_empty(){unsafe{
+        let _=MessageBoxW(Some(owner),w!("Não encontrei Chrome, Edge, Brave, Firefox nem favoritos antigos neste PC.\n\nVocê ainda pode importar um arquivo HTML de favoritos."),w!("Importar"),MB_ICONINFORMATION|MB_OK);
+    }return;}
+    open_list_window(owner,6);
+}
+fn import_chrome_ui(hwnd:HWND){
+    // compatibilidade: botoes antigos agora abrem a escolha completa
+    let owner=GetAncestor(hwnd,GA_PARENT);
+    import_browser_ui(if owner.is_invalid(){hwnd}else{owner});
+}
 fn pick_file(owner:HWND)->Option<std::path::PathBuf>{
  use windows::Win32::UI::Shell::{FileOpenDialog,IFileOpenDialog,SIGDN_FILESYSPATH,FOS_FORCEFILESYSTEM};
  unsafe{let dlg:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER).ok()?;let _=dlg.SetOptions(FOS_FORCEFILESYSTEM);let title=wide("Escolha o arquivo HTML de favoritos");let _=dlg.SetTitle(PCWSTR(title.as_ptr()));dlg.Show(Some(owner)).ok()?;let item=dlg.GetResult().ok()?;let pw=item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;let text=pw.to_string().ok();CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));text.map(std::path::PathBuf::from)}
@@ -2547,7 +2618,7 @@ fn open_settings_window(owner: HWND) {
         let def_label = if is_default_browser() { "Lua Browser já é o navegador padrão" } else { "Tornar navegador padrão…" };
         mk_button(hwnd, def_label, ID_DEFAULT_BROWSER, rr(20, y + 92, 260, 36));
         mk_static(hwnd, "Abre a tela oficial do Windows para você confirmar. Nada é forçado.", rr(20, y + 134, 460, 20));
-        mk_button(hwnd, "Importar favoritos do Chrome", ID_IMPORT_CHROME, rr(20, y + 162, 220, 36));
+        mk_button(hwnd, "Importar de outro navegador", ID_IMPORT_CHROME, rr(20, y + 162, 220, 36));
         mk_button(hwnd, "Importar favoritos HTML", ID_IMPORT_HTML, rr(255, y + 162, 205, 36));
         mk_static(hwnd, "Importa com sua permissão, mantendo ordem e pastas na barra de favoritos. Sem sincronização com conta Google.", rr(20, y + 204, 460, 34));
 
@@ -4281,18 +4352,16 @@ fn main() {
 
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
-        // Importacao automatica dos favoritos do Chrome (pedido do
-        // Diego): uma vez, mantendo ordem e pastas na barra. A flag
-        // antiga de "perguntado" nao bloqueia quem ficou sem barra.
-        if !saved.chrome_auto_imported && store::chrome_bookmarks_path().is_some() {
-            if let Ok(n) = store::import_chrome_favorites() {
-                if n > 0 {
-                    let mut st=store::load_settings();
-                    st.chrome_auto_imported=true; st.chrome_import_prompted=true;
-                    store::save_settings(&st);
-                }
+        // Primeira abertura ou atualizacao sem importacao feita:
+        // pergunta de qual navegador detectado importar. Flag antiga
+        // de "perguntado" (1.5.0/1.5.1) nao bloqueia: so a escolha
+        // nesta tela (importar ou Agora nao) marca a versao 2.
+        {
+            let st=store::load_settings();
+            let needs_prompt=!st.browser_import_done && st.browser_import_prompt_version<2;
+            if needs_prompt && !store::detect_import_sources().is_empty() {
+                import_browser_ui(hwnd);
             }
-            if let Some(b)=browser_ptr(hwnd){(*b).favs=store::load_favorites();(*b).settings=store::load_settings();refresh_chrome(&mut *b);}
         }
 
         // atualização: confere na hora ao abrir (sem espera), depois a
