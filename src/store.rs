@@ -213,7 +213,7 @@ fn yes() -> bool { true }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            home: "https://www.google.com".into(),
+            home: "https://www.google.com/".into(),
             restore_session: true,
             do_not_track: false,
             block_popups: false,

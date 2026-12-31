@@ -3479,7 +3479,11 @@ fn main() {
             let active = sess.active.min((*bptr).tabs.len().saturating_sub(1));
             (*bptr).activate(active);
         } else {
-            (*bptr).open_tab("", false);
+            // Primeira abertura (sem sessão para restaurar) abre direto na
+            // página inicial configurada. O padrão é o Google; se a pessoa
+            // trocar a página inicial nas configurações, a escolha dela vale.
+            let home = (*bptr).settings.home.clone();
+            (*bptr).open_tab(&home, false);
         }
 
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });

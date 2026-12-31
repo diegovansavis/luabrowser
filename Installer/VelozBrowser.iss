@@ -1,6 +1,6 @@
 #define MyAppName "VelozBrowser"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.3"
+  #define MyAppVersion "1.4.4"
 #endif
 #define MyAppPublisher "VelozBrowser"
 #define MyAppExeName "velozbrowser.exe"
