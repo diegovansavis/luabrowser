@@ -268,7 +268,7 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     // (rodinha do mouse sobre a faixa), sem sumir com nenhuma aba.
     let n = b.tabs.len().max(1);
     let gaps = 6 * n as i32;
-    let avail = (w - 64 - gaps).max(180);
+    let avail = (w - 64 - 92 - gaps).max(180); // reserva pilula da versao no canto direito
     let mut widths: Vec<i32> = b.tabs.iter().map(|t| {
         let title = if t.private { format!("Anon · {}", t.title) } else { t.title.clone() };
         (text_w_pub(&title, 13) + 66).clamp(150, 240)
@@ -280,7 +280,7 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     }
     // total real da faixa (para limitar a rolagem)
     let total_w: i32 = widths.iter().sum::<i32>() + 6 * widths.len() as i32;
-    let max_scroll = (total_w - (w - 64)).max(0);
+    let max_scroll = (total_w - (w - 64 - 92)).max(0);
     let scroll = TAB_SCROLL.with(|s| {
         let cur = s.get();
         let c = cur.clamp(0, max_scroll);
@@ -297,7 +297,7 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
         x += tw + 6;
     }
     // botao "+" logo depois da ultima aba, como navegador de verdade
-    let plus_x = (x + 2).clamp(10, (w - 44).max(10));
+    let plus_x = (x + 2).clamp(10, (w - 44 - 92).max(10));
     l.btns.push((rr(plus_x, 8, 34, TAB_H - 12), B_NEWTAB));
 
     // ---- toolbar: botoes 32px com mesmo passo e espacamento
@@ -882,6 +882,14 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             icon(hdc, 38, cx, cy, 16, cc);
         }
         let _ = DeleteObject(font_tab.into());
+        // versao instalada: pilula discreta no canto superior direito
+        {
+            let vr = rr((win_w - 82).max(10), 8, 72, TAB_H - 16);
+            let vb = CreateSolidBrush(pal.hover);
+            round_fill(hdc, vr, 14, vb);
+            let _ = DeleteObject(vb.into());
+            txt(hdc, concat!("v", env!("CARGO_PKG_VERSION")), vr, pal.text_dim, 12, true, true);
+        }
 
         // ---- botoes da toolbar: mesmo tamanho, icones vetoriais, hover
         let can_back = b.active_tab().map(|t| t.can_back).unwrap_or(false);
