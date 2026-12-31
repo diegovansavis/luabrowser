@@ -65,6 +65,7 @@ var
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ScriptPath, ErrorPath, PsCmd, ErrorText: String;
+  ErrorRaw: AnsiString;
   ResultCode: Integer;
 begin
   Result := '';
@@ -115,7 +116,8 @@ begin
   if not Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
   begin
     ErrorText := '';
-    LoadStringFromFile(ErrorPath, ErrorText);
+    if LoadStringFromFile(ErrorPath, ErrorRaw) then
+      ErrorText := String(ErrorRaw);
     if Trim(ErrorText) = '' then
       ErrorText := 'Nao foi possivel baixar os arquivos da versao mais nova.';
     Result := Trim(ErrorText) + ' Confira a internet e tente de novo.';
