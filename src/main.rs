@@ -497,6 +497,32 @@ fn fill_poly(hdc: HDC, pts: &[(i32, i32)], brush: HBRUSH) {
 /// Desenha um icone vetorial `kind` centralizado em (cx,cy), caixa `s` px.
 /// kind usa os codigos B_* da toolbar + icones extras do menu/sugestoes.
 unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
+    // Supersampling 4x: desenha grande sobre copia do fundo e reduz com
+    // HALFTONE. Icone vetorial pequeno direto no GDI sai serrilhado/borrado.
+    if s >= 10 && s <= 40 {
+        let big = s * 4;
+        let mem = CreateCompatibleDC(Some(hdc));
+        if !mem.is_invalid() {
+            let bmp = CreateCompatibleBitmap(hdc, big, big);
+            if !bmp.is_invalid() {
+                let old = SelectObject(mem, bmp.into());
+                let _ = SetStretchBltMode(mem, HALFTONE);
+                let _ = StretchBlt(mem, 0, 0, big, big, Some(hdc), cx - s / 2, cy - s / 2, s, s, SRCCOPY);
+                icon_raw(mem, kind, big / 2, big / 2, big, color);
+                let _ = SetStretchBltMode(hdc, HALFTONE);
+                let _ = StretchBlt(hdc, cx - s / 2, cy - s / 2, s, s, Some(mem), 0, 0, big, big, SRCCOPY);
+                let _ = SelectObject(mem, old);
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(mem);
+                return;
+            }
+            let _ = DeleteDC(mem);
+        }
+    }
+    icon_raw(hdc, kind, cx, cy, s, color);
+}
+
+unsafe fn icon_raw(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
     let u = s / 16; // unidade
     let wpx = (u * 2).max(2);
     let p = pen_c(color, wpx);
@@ -648,7 +674,7 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
         }
         // escudo com risco (desligado)
         41 => {
-            icon(hdc, B_SHIELD, cx, cy, s, color);
+            icon_raw(hdc, B_SHIELD, cx, cy, s, color);
             line(hdc, cx - 5 * u, cy - 5 * u, cx + 5 * u, cy + 5 * u, p);
         }
         // seta para esquerda (voltar na busca)
@@ -725,6 +751,12 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
             poly(hdc, &[(cx - 6 * u, cy - 4 * u), (cx + 6 * u, cy - 4 * u), (cx + 6 * u, cy + 6 * u), (cx - 6 * u, cy + 6 * u)], p);
             line(hdc, cx - 6 * u, cy - 1 * u, cx + 6 * u, cy - 1 * u, p);
         }
+        // pastinha padrao de favoritos: aba + corpo preenchidos
+        55 => {
+            let b = CreateSolidBrush(color);
+            fill_poly(hdc, &[(cx - 7 * u, cy - 5 * u), (cx - 2 * u, cy - 5 * u), (cx, cy - 3 * u), (cx + 7 * u, cy - 3 * u), (cx + 7 * u, cy + 6 * u), (cx - 7 * u, cy + 6 * u)], b);
+            let _ = DeleteObject(b.into());
+        }
         _ => {}
     }
     unsafe { let _ = DeleteObject(p.into()); }
@@ -767,17 +799,39 @@ fn hit_code(l: &Layout, pt: POINT) -> i32 {
     0
 }
 
-fn set_hover(hwnd: HWND, code: i32) {
-    let changed = HOVER.with(|h| {
-        let old = h.get();
-        if old != code { h.set(code); true } else { false }
-    });
-    if changed {
-        unsafe {
-            let mut rc = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rc);
-            let top = rr(0, 0, rc.right, TAB_H + TOOL_H + FAV_H);
-            let _ = InvalidateRect(Some(hwnd), Some(&top), false);
+fn hover_rect(l: &Layout, code: i32) -> Option<RECT> {
+    if code >= 2000 {
+        return l.favs.iter().find(|(_, i, _, _)| 2000 + *i as i32 == code).map(|(r, _, _, _)| *r);
+    }
+    if code >= 1000 {
+        return l.tabs.iter().find(|(_, i)| 1000 + *i as i32 == code).map(|(r, _)| *r);
+    }
+    l.btns.iter().find(|(_, c)| *c as i32 == code).map(|(r, _)| *r)
+}
+
+fn set_hover(hwnd: HWND, code: i32, l: Option<&Layout>) {
+    // Endereco (3000) nao tem visual de hover: tratar como nada evita
+    // redesenhar o topo a cada movimento do mouse sobre a barra.
+    let code = if code == 3000 { 0 } else { code };
+    let old = HOVER.with(|h| { let o = h.get(); if o != code { h.set(code); } o });
+    if old == code { return; }
+    unsafe {
+        match l {
+            Some(l) => {
+                // so os dois pedacinhos que mudaram (antes/depois)
+                for c in [old, code] {
+                    if let Some(r) = hover_rect(l, c) {
+                        let pad = RECT { left: r.left - 2, top: r.top - 2, right: r.right + 2, bottom: r.bottom + 2 };
+                        let _ = InvalidateRect(Some(hwnd), Some(&pad), false);
+                    }
+                }
+            }
+            None => {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let top = rr(0, 0, rc.right, TAB_H + TOOL_H + FAV_H);
+                let _ = InvalidateRect(Some(hwnd), Some(&top), false);
+            }
         }
     }
 }
@@ -807,9 +861,14 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         // sem piscar nem sobrepor ao passar o mouse
         let mut client_rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut client_rc);
+        // redesenho parcial: buffer so do retangulo sujo, nao da janela toda
+        let paint = ps.rcPaint;
+        let pw = (paint.right - paint.left).max(1);
+        let ph = (paint.bottom - paint.top).max(1);
         let mem_hdc = CreateCompatibleDC(Some(screen_hdc));
-        let mem_bmp = CreateCompatibleBitmap(screen_hdc, client_rc.right.max(1), client_rc.bottom.max(1));
+        let mem_bmp = CreateCompatibleBitmap(screen_hdc, pw, ph);
         let mem_old = SelectObject(mem_hdc, mem_bmp.into());
+        let _ = SetViewportOrgEx(mem_hdc, -paint.left, -paint.top, None);
         let hdc = mem_hdc;
         let l = compute_layout(hwnd, b);
         let priv_ = b.active_tab().map(|t| t.private).unwrap_or(false);
@@ -1036,9 +1095,9 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 }
                 if let Some(f) = b.favs.get(*fi) {
                     if *is_folder {
-                        icon(hdc, 45, r.left + 15, (r.top + r.bottom) / 2, 16, pal.accent2);
+                        icon(hdc, 55, r.left + 15, (r.top + r.bottom) / 2, 18, pal.accent2);
                     } else {
-                        let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) };
+                        let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 7, (r.top + r.bottom) / 2 - 8, 16) };
                         if !drew {
                             crate::favicon::prefetch(&f.url, hwnd);
                             let av = CreateSolidBrush(pal.accent);
@@ -1068,7 +1127,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let _ = SelectObject(hdc, oldp);
         let _ = DeleteObject(pen.into());
 
-        let _ = BitBlt(screen_hdc, 0, 0, client_rc.right, client_rc.bottom, Some(mem_hdc), 0, 0, SRCCOPY);
+        let _ = BitBlt(screen_hdc, paint.left, paint.top, pw, ph, Some(mem_hdc), paint.left, paint.top, SRCCOPY);
         let _ = SelectObject(mem_hdc, mem_old);
         let _ = DeleteObject(mem_bmp.into());
         let _ = DeleteDC(mem_hdc);
@@ -1112,7 +1171,10 @@ fn apply_titlebar_theme(hwnd: HWND) {
 pub fn refresh_chrome(b: &mut Browser) {
     unsafe {
         apply_titlebar_theme(b.hwnd);
-        let _ = InvalidateRect(Some(b.hwnd), None, false);
+        let mut rc = RECT::default();
+        let _ = GetClientRect(b.hwnd, &mut rc);
+        let top = rr(0, 0, rc.right, TAB_H + TOOL_H + FAV_H + 2);
+        let _ = InvalidateRect(Some(b.hwnd), Some(&top), false);
         sync_anim_timer(b.hwnd, b);
         // titulo da janela segue a aba ativa
         if let Some(t) = b.active_tab() {
@@ -1711,7 +1773,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 // icone vetorial
                 let icol = if it.danger { pal.danger } else { pal.text };
                 if !it.fav_url.is_empty() {
-                    let drew = unsafe { crate::favicon::draw(hdc, &it.fav_url, MENU_PAD + 13, cy - 7, 14) };
+                    let drew = unsafe { crate::favicon::draw(hdc, &it.fav_url, MENU_PAD + 12, cy - 8, 16) };
                     if !drew {
                         crate::favicon::prefetch(&it.fav_url, HWND((*m).target as *mut core::ffi::c_void));
                         let av = CreateSolidBrush(pal.accent);
@@ -4197,7 +4259,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
             if let Some(p) = browser_ptr(hwnd) {
                 let l = compute_layout(hwnd, &*p);
-                set_hover(hwnd, hit_code(&l, pt));
+                set_hover(hwnd, hit_code(&l, pt), Some(&l));
             }
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {
@@ -4229,7 +4291,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(DefWindowProcW(hwnd, msg, wp, lp).0)
         }
         WM_MOUSELEAVE => {
-            set_hover(hwnd, 0);
+            set_hover(hwnd, 0, None);
             LRESULT(0)
         }
         WM_TIMER => {

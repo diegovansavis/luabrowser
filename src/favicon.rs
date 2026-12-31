@@ -22,6 +22,9 @@ struct Entry {
 
 static CACHE: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
 static INFLIGHT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Origens sem icone nesta sessao: sem isto, cada redesenho disparava
+/// nova busca na rede e repintava a barra (tremida ao passar o mouse).
+static MISSING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 fn cache() -> std::sync::MutexGuard<'static, Option<HashMap<String, Entry>>> {
     CACHE.lock().unwrap()
@@ -119,7 +122,7 @@ fn disk_path(key: &str) -> std::path::PathBuf {
     // nome seguro por hash simples da origem (sem URL no nome do arquivo)
     let mut h: u64 = 1469598103934665603;
     for b in key.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-    crate::store::data_dir().join("favicons").join(format!("{h:016x}.img"))
+    crate::store::data_dir().join("favicons").join(format!("{h:016x}-v2.img"))
 }
 fn load_disk(key: &str) -> Option<Vec<u8>> {
     let bytes = std::fs::read(disk_path(key)).ok()?;
@@ -139,6 +142,7 @@ pub fn prefetch(url: &str, hwnd: HWND) {
     if !(url.starts_with("https://") || url.starts_with("http://")) { return; }
     let key = full_origin(url);
     if cache().as_ref().map(|m| m.contains_key(&key)).unwrap_or(false) { return; }
+    if MISSING.lock().unwrap().as_ref().map(|m| m.contains(&key)).unwrap_or(false) { return; }
     if load_disk(&key).is_some() { unsafe { let _ = InvalidateRect(Some(hwnd), None, false); } return; }
     {
         let mut g = INFLIGHT.lock().unwrap();
@@ -147,10 +151,28 @@ pub fn prefetch(url: &str, hwnd: HWND) {
     }
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let target = format!("{key}/favicon.ico");
-        let got = crate::update::http_get(&target, 1 << 20).ok()
-            .filter(|b| !b.is_empty() && b.len() < (1 << 20)
-                && (b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0, 0, 1, 0]) || b.starts_with(&[0xFF, 0xD8]) || b.starts_with(b"GIF")));
+        let valid = |b: &Vec<u8>| !b.is_empty() && b.len() < (1 << 20)
+            && (b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0, 0, 1, 0]) || b.starts_with(&[0xFF, 0xD8]) || b.starts_with(b"GIF"));
+        // caminhos padrao, do maior/melhor para o classico
+        let mut got = None;
+        for path in ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.png", "/favicon.ico"] {
+            got = crate::update::http_get(&format!("{key}{path}"), 1 << 20).ok().filter(&valid);
+            if got.is_some() { break; }
+        }
+        // ainda nada: le a pagina inicial e procura <link rel="icon">
+        if got.is_none() {
+            if let Ok(html) = crate::update::http_get(&format!("{key}/"), 262_144) {
+                if let Some(href) = icon_href(&String::from_utf8_lossy(&html)) {
+                    let abs = if href.starts_with("http") { href } else if let Some(h) = href.strip_prefix("//") {
+                        format!("{}://{h}", if key.starts_with("https") { "https" } else { "http" })
+                    } else if href.starts_with('/') { format!("{key}{href}") } else { format!("{key}/{href}") };
+                    got = crate::update::http_get(&abs, 1 << 20).ok().filter(&valid);
+                }
+            }
+        }
+        if got.is_none() {
+            MISSING.lock().unwrap().get_or_insert_with(HashSet::new).insert(key.clone());
+        }
         if let Some(bytes) = got {
             save_disk(&key, &bytes);
             let mut g = cache();
@@ -160,6 +182,35 @@ pub fn prefetch(url: &str, hwnd: HWND) {
         }
         if let Some(set) = INFLIGHT.lock().unwrap().as_mut() { set.remove(&key); }
     });
+}
+
+/// href do primeiro <link rel="...icon..."> da pagina, se houver.
+fn icon_href(html: &str) -> Option<String> {
+    let low = html.to_lowercase();
+    let mut from = 0;
+    while let Some(i) = low[from..].find("<link") {
+        let start = from + i;
+        let end = low[start..].find('>').map(|e| start + e).unwrap_or(low.len());
+        let tag = &low[start..end];
+        if tag.contains("icon") {
+            if let Some(h) = tag.find("href") {
+                if !html.is_char_boundary(start + h + 4) || !html.is_char_boundary(end) { from = end; continue; }
+                let rest = &html[start + h + 4..end];
+                let rest = rest.trim_start_matches(|c| c == ' ' || c == '=');
+                let q = rest.chars().next()?;
+                if q == '"' || q == '\'' {
+                    if let Some(e) = rest[1..].find(q) {
+                        let href = &rest[1..1 + e];
+                        if !href.is_empty() && !href.starts_with("data:") && !href.ends_with(".svg") {
+                            return Some(href.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        from = end;
+    }
+    None
 }
 
 pub fn png_for(url: &str) -> Option<Vec<u8>> {
@@ -198,6 +249,7 @@ pub unsafe fn draw(hdc: HDC, url: &str, x: i32, y: i32, size: i32) -> bool {
     let _ = GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as *mut c_void));
     let sw = if bm.bmWidth > 0 { bm.bmWidth } else { size };
     let sh = if bm.bmHeight > 0 { bm.bmHeight } else { size };
+    let _ = SetStretchBltMode(hdc, HALFTONE);
     let ok = AlphaBlend(hdc, x, y, size, size, hdc_mem, 0, 0, sw, sh, blend).as_bool();
     let _ = SelectObject(hdc_mem, old);
     let _ = DeleteDC(hdc_mem);
@@ -229,9 +281,26 @@ unsafe fn png_to_hbitmap(png: &[u8]) -> Option<HBITMAP> {
     let dec = fac
         .CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
         .ok()?;
-    let frame = dec.GetFrame(0).ok()?;
-    let mut w = 0u32;
-    let mut h = 0u32;
+    // ICO traz varios tamanhos: pega o melhor (>=32 menor possivel,
+    // senao o maior) em vez do primeiro, que costuma ser 16 borrado.
+    let count = dec.GetFrameCount().unwrap_or(1).max(1);
+    let mut best: Option<(u32, u32, u32)> = None; // (indice, w, h)
+    for i in 0..count {
+        if let Ok(f) = dec.GetFrame(i) {
+            let (mut fw, mut fh) = (0u32, 0u32);
+            if f.GetSize(&mut fw, &mut fh).is_ok() && fw > 0 {
+                let better = match best {
+                    None => true,
+                    Some((_, bw, _)) => {
+                        if bw >= 32 && fw >= 32 { fw < bw } else { fw > bw }
+                    }
+                };
+                if better { best = Some((i, fw, fh)); }
+            }
+        }
+    }
+    let (fi, mut w, mut h) = best?;
+    let frame = dec.GetFrame(fi).ok()?;
     frame.GetSize(&mut w, &mut h).ok()?;
     if w == 0 || h == 0 || w > 512 || h > 512 { return None; }
     let conv = fac.CreateFormatConverter().ok()?;
@@ -286,4 +355,13 @@ fn b64(data: &[u8]) -> String {
         out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_href_from_page() {
+        assert_eq!(super::icon_href("<link rel=\"icon\" href=\"/img/fav.png\">").as_deref(), Some("/img/fav.png"));
+        assert_eq!(super::icon_href("<link rel=\"stylesheet\" href=\"a.css\">"), None);
+    }
 }
