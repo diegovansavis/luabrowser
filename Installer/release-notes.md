@@ -1,6 +1,4 @@
-1. Interface refeita: topo, abas, endereço e barra de favoritos com visual executivo da Lua, espaçado e sem piscar ao passar o mouse.
-2. Barra de favoritos mostra os favoritos importados do Chrome na hora, com ícone, pastas e botão para os que não couberem.
-3. Histórico, downloads, favoritos, extensões, configurações e conta Lua em janelas no meio da tela, em cartões limpos, sem texto cortado nem link inteiro grudado.
-4. Menu principal maior e estável, sem bug ao passar o mouse.
-5. Nova guia bonita, com busca em destaque e favoritos em mosaico.
-6. Importação de todos os perfis do Chrome e conta Lua com sincronização continuam funcionando.
+1. Flechinha no final da barra de favoritos: clicou abre a continuação dos favoritos, clicou de novo fecha.
+2. A continuação também fecha clicando fora, apertando Esc ou trocando de janela, sem ficar por cima de outros programas.
+3. Ícones dos sites nos favoritos: baixados uma vez, guardados no PC e mostrados na barra e na continuação; sem ícone, aparece a inicial bonita do site.
+4. Seus favoritos importados, pastas, interface nova e conta Lua continuam do mesmo jeito.

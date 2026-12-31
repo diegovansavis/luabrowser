@@ -699,10 +699,14 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
             circ(hdc, cx, cy - 3 * u, 3 * u, p);
             poly(hdc, &[(cx - 6 * u, cy + 7 * u), (cx - 4 * u, cy + 2 * u), (cx + 4 * u, cy + 2 * u), (cx + 6 * u, cy + 7 * u)], p);
         }
-        // transbordo >> 
+        // flechinha da continuacao dos favoritos: >> fechada, v aberta
         51 => {
-            poly(hdc, &[(cx - 5 * u, cy - 5 * u), (cx, cy), (cx - 5 * u, cy + 5 * u)], p);
-            poly(hdc, &[(cx + 1 * u, cy - 5 * u), (cx + 6 * u, cy), (cx + 1 * u, cy + 5 * u)], p);
+            if fav_overflow_open() {
+                poly(hdc, &[(cx - 6 * u, cy - 3 * u), (cx, cy + 4 * u), (cx + 6 * u, cy - 3 * u)], p);
+            } else {
+                poly(hdc, &[(cx - 5 * u, cy - 5 * u), (cx, cy), (cx - 5 * u, cy + 5 * u)], p);
+                poly(hdc, &[(cx + 1 * u, cy - 5 * u), (cx + 6 * u, cy), (cx + 1 * u, cy + 5 * u)], p);
+            }
         }
         // impressora
         52 => {
@@ -1036,9 +1040,12 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                     } else {
                         let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) };
                         if !drew {
+                            crate::favicon::prefetch(&f.url, hwnd);
                             let av = CreateSolidBrush(pal.accent);
-                            ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 4, 4, av);
+                            ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 7, 7, av);
                             let _ = DeleteObject(av.into());
+                            let ini = f.title.chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string();
+                            txt(hdc, &ini, rr(r.left + 7, (r.top + r.bottom) / 2 - 7, 16, 14), COLORREF(0x00FFFFFF), 10, true, true);
                         }
                     }
                     let mut tr = RECT { left: r.left + 26, top: r.top, right: r.right - 8, bottom: r.bottom };
@@ -1584,26 +1591,41 @@ struct MItem {
     checked: bool,
     sep: bool,
     danger: bool,
+    fav_url: String,
 }
 
 fn mi(action: i32, label: &str, shortcut: &str, icon: u8) -> MItem {
-    MItem { label: label.into(), shortcut: shortcut.into(), action, icon, checked: false, sep: false, danger: false }
+    MItem { label: label.into(), shortcut: shortcut.into(), action, icon, checked: false, sep: false, danger: false, fav_url: String::new() }
 }
 fn mi_sep() -> MItem {
-    MItem { label: String::new(), shortcut: String::new(), action: 0, icon: 0, checked: false, sep: true, danger: false }
+    MItem { label: String::new(), shortcut: String::new(), action: 0, icon: 0, checked: false, sep: true, danger: false, fav_url: String::new() }
 }
 fn mi_chk(action: i32, label: &str, icon: u8, on: bool) -> MItem {
-    MItem { label: label.into(), shortcut: String::new(), action, icon, checked: on, sep: false, danger: false }
+    MItem { label: label.into(), shortcut: String::new(), action, icon, checked: on, sep: false, danger: false, fav_url: String::new() }
+}
+fn mi_fav(action: i32, label: &str, url: &str) -> MItem {
+    let mut it = mi(action, label, "", 45); it.fav_url = url.into(); it
 }
 fn mi_danger(action: i32, label: &str, icon: u8) -> MItem {
-    MItem { label: label.into(), shortcut: String::new(), action, icon, checked: false, sep: false, danger: true }
+    MItem { label: label.into(), shortcut: String::new(), action, icon, checked: false, sep: false, danger: true, fav_url: String::new() }
 }
 
 struct MenuModel {
     items: Vec<MItem>,
-    target: isize, // hwnd principal que recebe WM_VZ_MENUCMD
+    target: isize,
     hot: i32,
-    born: u32, // GetTickCount da criacao (carencia contra roubo de foco)
+    born: u32,
+    kind: u8, // 1 favoritos-overflow, 2 pasta, 3 principal/outros
+    anchor_screen: RECT,
+}
+static OPEN_MENU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static OPEN_MENU_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static OPEN_MENU_TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+fn fav_overflow_open() -> bool { OPEN_MENU.load(std::sync::atomic::Ordering::SeqCst) != 0 && OPEN_MENU_KIND.load(std::sync::atomic::Ordering::SeqCst) == 1 }
+fn close_open_menu() {
+    let h = OPEN_MENU.swap(0, std::sync::atomic::Ordering::SeqCst);
+    OPEN_MENU_KIND.store(0, std::sync::atomic::Ordering::SeqCst);
+    if h != 0 { unsafe { let _ = DestroyWindow(HWND(h as *mut core::ffi::c_void)); } }
 }
 
 const ROW_H: i32 = 39;
@@ -1688,7 +1710,19 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let cy = y + (ROW_H - 4) / 2;
                 // icone vetorial
                 let icol = if it.danger { pal.danger } else { pal.text };
-                icon(hdc, it.icon, MENU_PAD + 20, cy, 15, icol);
+                if !it.fav_url.is_empty() {
+                    let drew = unsafe { crate::favicon::draw(hdc, &it.fav_url, MENU_PAD + 13, cy - 7, 14) };
+                    if !drew {
+                        crate::favicon::prefetch(&it.fav_url, HWND((*m).target as *mut core::ffi::c_void));
+                        let av = CreateSolidBrush(pal.accent);
+                        ell(hdc, MENU_PAD + 20, cy, 7, 7, av);
+                        let _ = DeleteObject(av.into());
+                        let ini = it.label.chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string();
+                        txt(hdc, &ini, rr(MENU_PAD + 12, cy - 7, 16, 14), COLORREF(0x00FFFFFF), 10, true, true);
+                    }
+                } else {
+                    icon(hdc, it.icon, MENU_PAD + 20, cy, 15, icol);
+                }
                 // check a esquerda do texto
                 let mut tx = MENU_PAD + 38;
                 if it.checked {
@@ -1737,6 +1771,16 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     (*m).hot = idx;
                     unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
                 }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            // Com captura, clique fora (inclusive na flechinha = alternar)
+            // fecha e e engolido: nao reabre nem fica por cima de outro app.
+            let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let mut rc = RECT::default(); let _ = GetClientRect(hwnd, &mut rc);
+            if !in_rect(pt, rc) && GetTickCount().wrapping_sub(menu_model(hwnd).map(|m| (*m).born).unwrap_or(0)) > 250 {
+                let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
@@ -1802,7 +1846,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // na abertura: o WebView2/main as vezes retomam o foco logo
             // depois do popup e isso nao pode fechar o menu na cara do user.
             if (wp.0 & 0xFFFF) as u16 == WA_INACTIVE as u16 {
-                let grace = menu_model(hwnd).map(|m| GetTickCount().wrapping_sub((*m).born) < 600).unwrap_or(false);
+                let grace = menu_model(hwnd).map(|m| GetTickCount().wrapping_sub((*m).born) < 250).unwrap_or(false);
                 if !grace {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -1810,8 +1854,15 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = ReleaseCapture();
+            if OPEN_MENU.load(std::sync::atomic::Ordering::SeqCst) == hwnd.0 as isize {
+                OPEN_MENU.store(0, std::sync::atomic::Ordering::SeqCst);
+                OPEN_MENU_KIND.store(0, std::sync::atomic::Ordering::SeqCst);
+            }
             if let Some(m) = menu_model(hwnd) {
+                let target = HWND((*m).target as *mut core::ffi::c_void);
                 drop(Box::from_raw(m));
+                if !target.is_invalid() { let _ = InvalidateRect(Some(target), None, false); }
             }
             LRESULT(0)
         }
@@ -1836,30 +1887,49 @@ fn ensure_menu_class() {
     });
 }
 
-fn show_menu_items(hwnd: HWND, items: Vec<MItem>, anchor: RECT) {
+fn show_menu_items(hwnd: HWND, items: Vec<MItem>, anchor: RECT) { show_menu_items_kind(hwnd, items, anchor, 3) }
+fn show_menu_items_kind(hwnd: HWND, items: Vec<MItem>, anchor: RECT, kind: u8) {
+    // Alternancia: clicar de novo no mesmo botao fecha.
+    if OPEN_MENU.load(std::sync::atomic::Ordering::SeqCst) != 0
+        && OPEN_MENU_KIND.load(std::sync::atomic::Ordering::SeqCst) == kind
+        && OPEN_MENU_TARGET.load(std::sync::atomic::Ordering::SeqCst) == hwnd.0 as isize {
+        close_open_menu();
+        unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+        return;
+    }
+    close_open_menu();
     let h = menu_height(&items);
     ensure_menu_class();
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let mut pt = POINT { x: anchor.right, y: anchor.bottom };
         let _ = ClientToScreen(hwnd, &mut pt);
+        let mut a1 = POINT { x: anchor.left, y: anchor.top };
+        let _ = ClientToScreen(hwnd, &mut a1);
+        let anchor_screen = RECT { left: a1.x, top: a1.y, right: pt.x, bottom: pt.y };
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let x = (pt.x - MENU_W).max(wa.left + 4).min(wa.right - MENU_W - 4);
         let mut y = pt.y + 6;
         if y < wa.top + 4 { y = wa.top + 4; }
         if y + h > wa.bottom - 4 { y = wa.bottom - h - 4; }
-        let model = Box::into_raw(Box::new(MenuModel { items, target: hwnd.0 as isize, hot: -1, born: GetTickCount() }));
+        let model = Box::into_raw(Box::new(MenuModel { items, target: hwnd.0 as isize, hot: -1, born: GetTickCount(), kind, anchor_screen }));
+        // Sem TOPMOST e com dono: trocar de janela/app esconde/fecha.
         let mw = match CreateWindowExW(
-            WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0),
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
             w!("VelozMenu"), PCWSTR::null(),
             WINDOW_STYLE(WS_POPUP.0),
             x, y, MENU_W, h,
-            None, None, Some(HINSTANCE(hinst.0)), Some(model as *const core::ffi::c_void),
+            Some(hwnd), None, Some(HINSTANCE(hinst.0)), Some(model as *const core::ffi::c_void),
         ) { Ok(w) => w, Err(_) => { drop(Box::from_raw(model)); return; } };
+        OPEN_MENU.store(mw.0 as isize, std::sync::atomic::Ordering::SeqCst);
+        OPEN_MENU_KIND.store(kind, std::sync::atomic::Ordering::SeqCst);
+        OPEN_MENU_TARGET.store(hwnd.0 as isize, std::sync::atomic::Ordering::SeqCst);
         let _ = ShowWindow(mw, SW_SHOW);
         let _ = UpdateWindow(mw);
         let _ = SetForegroundWindow(mw);
+        let _ = SetCapture(mw);
+        let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
 
@@ -1906,14 +1976,14 @@ fn show_favorites_overflow(hwnd: HWND, b: &mut Browser) {
     let from = l.fav_overflow_from.unwrap_or(0);
     let mut items: Vec<MItem> = Vec::new();
     for (i, f) in b.favs.iter().enumerate().skip(from).take(18) {
-        items.push(mi(100 + i as i32, &f.title, "", 45));
+        items.push(mi_fav(100 + i as i32, &f.title, &f.url));
     }
     if items.is_empty() {
         items.push(mi(13, "Gerenciar favoritos", "", 45));
     }
     let anchor = l.btns.iter().find(|(_, c)| *c == B_FAVOVER).map(|(r, _)| *r)
         .unwrap_or(rr(0, TAB_H + TOOL_H, 60, 10));
-    show_menu_items(hwnd, items, anchor);
+    show_menu_items_kind(hwnd, items, anchor, 1);
 }
 
 fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
@@ -2082,7 +2152,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             if (wp.0 & 0xFFFF) as u16 == WA_INACTIVE as u16 {
                 // mesma carencia do menu: foco retomado pelo WebView2
                 // nao pode fechar o painel logo apos abrir
-                let grace = panel_model(hwnd).map(|m| GetTickCount().wrapping_sub((*m).born) < 600).unwrap_or(false);
+                let grace = panel_model(hwnd).map(|m| GetTickCount().wrapping_sub((*m).born) < 250).unwrap_or(false);
                 if !grace {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -3352,11 +3422,11 @@ fn handle_click(hwnd: HWND, b: &mut Browser, l: &Layout, pt: POINT) {
                 let mut items: Vec<MItem> = Vec::new();
                 for (j, f) in b.favs.iter().enumerate() {
                     if &f.folder == label && items.len() < 18 {
-                        items.push(mi(100 + j as i32, &f.title, "", 45));
+                        items.push(mi_fav(100 + j as i32, &f.title, &f.url));
                     }
                 }
                 if items.is_empty() { items.push(mi(13, "Gerenciar favoritos", "", 45)); }
-                show_menu_items(hwnd, items, *r);
+                show_menu_items_kind(hwnd, items, *r, 2);
             } else {
                 let favs = b.favs.clone();
                 if let Some(f) = favs.get(*i) {
@@ -3428,7 +3498,9 @@ unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             if shift { mods |= 2; }
             let _ = PostMessageW(Some(parent), WM_VZ_HOTKEY, WPARAM(vk as usize), LPARAM(mods as isize));
         }
-        if vk == VK_ESCAPE.0 {
+        if vk == VK_ESCAPE.0 && OPEN_MENU.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            close_open_menu();
+        } else if vk == VK_ESCAPE.0 {
             let parent = GetAncestor(hwnd, GA_PARENT);
             let _ = PostMessageW(Some(parent), WM_VZ_HIDE_SUG, WPARAM(0), LPARAM(0));
         }
@@ -4327,6 +4399,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_ACTIVATEAPP => {
+            if wp.0 == 0 { close_open_menu(); }
             // voltou para a janela: confere na hora (com carência curta)
             if wp.0 != 0 {
                 update::spawn_check(hwnd.0 as isize);

@@ -81,7 +81,7 @@ pub fn request(wv: &ICoreWebView2, hwnd: HWND, force: bool) {
                         if let Some(old) = m.get(&key2).and_then(|e| e.bmp) {
                             unsafe { let _ = DeleteObject(HBITMAP(old as *mut c_void).into()); }
                         }
-                        m.insert(key2.clone(), Entry { png, bmp: None });
+                        save_disk(&key2, &png); m.insert(key2.clone(), Entry { png, bmp: None });
                         drop(g);
                         unsafe { let _ = InvalidateRect(Some(hwnd), None, true); }
                     }
@@ -115,14 +115,63 @@ fn read_stream_all(st: &IStream) -> Option<Vec<u8>> {
 }
 
 /// PNG guardado para a origem do url (para a pagina de nova guia).
+fn disk_path(key: &str) -> std::path::PathBuf {
+    // nome seguro por hash simples da origem (sem URL no nome do arquivo)
+    let mut h: u64 = 1469598103934665603;
+    for b in key.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
+    crate::store::data_dir().join("favicons").join(format!("{h:016x}.img"))
+}
+fn load_disk(key: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(disk_path(key)).ok()?;
+    if bytes.is_empty() || bytes.len() > (1 << 20) { return None; }
+    let mut g = cache();
+    g.get_or_insert_with(HashMap::new).insert(key.into(), Entry { png: bytes.clone(), bmp: None });
+    Some(bytes)
+}
+fn save_disk(key: &str, bytes: &[u8]) {
+    let path = disk_path(key);
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    let _ = std::fs::write(path, bytes);
+}
+/// Busca /favicon.ico do site em segundo plano (uma vez por origem),
+/// guarda em cache local e repinta. Sem icone valido, fica a inicial.
+pub fn prefetch(url: &str, hwnd: HWND) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) { return; }
+    let key = full_origin(url);
+    if cache().as_ref().map(|m| m.contains_key(&key)).unwrap_or(false) { return; }
+    if load_disk(&key).is_some() { unsafe { let _ = InvalidateRect(Some(hwnd), None, false); } return; }
+    {
+        let mut g = INFLIGHT.lock().unwrap();
+        let set = g.get_or_insert_with(HashSet::new);
+        if !set.insert(key.clone()) { return; }
+    }
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let target = format!("{key}/favicon.ico");
+        let got = crate::update::http_get(&target, 1 << 20).ok()
+            .filter(|b| !b.is_empty() && b.len() < (1 << 20)
+                && (b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0, 0, 1, 0]) || b.starts_with(&[0xFF, 0xD8]) || b.starts_with(b"GIF")));
+        if let Some(bytes) = got {
+            save_disk(&key, &bytes);
+            let mut g = cache();
+            g.get_or_insert_with(HashMap::new).insert(key.clone(), Entry { png: bytes, bmp: None });
+            drop(g);
+            unsafe { let _ = InvalidateRect(Some(HWND(hwnd_raw as *mut c_void)), None, false); }
+        }
+        if let Some(set) = INFLIGHT.lock().unwrap().as_mut() { set.remove(&key); }
+    });
+}
+
 pub fn png_for(url: &str) -> Option<Vec<u8>> {
     let key = full_origin(url);
-    cache().as_ref()?.get(&key).map(|e| e.png.clone())
+    if let Some(b) = cache().as_ref().and_then(|m| m.get(&key)).map(|e| e.png.clone()) { return Some(b); }
+    load_disk(&key)
 }
 
 /// HBITMAP do favicon, decodificado uma vez via WIC e guardado no cache.
 pub fn bitmap_for(url: &str) -> Option<HBITMAP> {
     let key = full_origin(url);
+    if !cache().as_ref().map(|m| m.contains_key(&key)).unwrap_or(false) { let _ = load_disk(&key); }
     let png = {
         let c = cache();
         let e = c.as_ref()?.get(&key)?;
@@ -145,7 +194,11 @@ pub unsafe fn draw(hdc: HDC, url: &str, x: i32, y: i32, size: i32) -> bool {
     if hdc_mem.is_invalid() { return false; }
     let old = SelectObject(hdc_mem, bmp.into());
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    let ok = AlphaBlend(hdc, x, y, size, size, hdc_mem, 0, 0, size, size, blend).as_bool();
+    let mut bm = BITMAP::default();
+    let _ = GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as *mut c_void));
+    let sw = if bm.bmWidth > 0 { bm.bmWidth } else { size };
+    let sh = if bm.bmHeight > 0 { bm.bmHeight } else { size };
+    let ok = AlphaBlend(hdc, x, y, size, size, hdc_mem, 0, 0, sw, sh, blend).as_bool();
     let _ = SelectObject(hdc_mem, old);
     let _ = DeleteDC(hdc_mem);
     ok
