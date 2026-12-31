@@ -219,7 +219,7 @@ pub fn get_browser_hwnd() -> HWND {
 pub struct Layout {
     pub tabs: Vec<(RECT, usize)>, // rect + indice da aba
     pub btns: Vec<(RECT, u8)>,    // codigo do botao da toolbar/tabstrip
-    pub favs: Vec<(RECT, usize)>, // rect + indice do favorito
+    pub favs: Vec<(RECT, usize, String, bool)>, // rect + indice + rotulo + pasta
     pub fav_overflow_from: Option<usize>, // primeiro favorito que nao coube
     pub edit: RECT,               // controle de texto interno da barra
     pub omni: RECT,               // campo inteiro da barra de endereco
@@ -324,24 +324,35 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     l.btns.push((rr(l.omni.right - 70, l.omni.top + 3, 34, OMNI_H - 6), B_SHIELD));
     l.btns.push((rr(l.omni.right - 34, l.omni.top + 3, 32, OMNI_H - 6), B_FAV));
 
-    // ---- barra de favoritos: pilulas
+    // ---- barra de favoritos: sempre visivel embaixo do endereco,
+    // igual Chrome. Pastas viram uma pilula so (primeira ocorrencia),
+    // mantendo a ordem importada; o resto vai para o botao >>.
     let mut y = TAB_H + TOOL_H;
-    let favs = &b.favs;
-    if true { // barra favoritos sempre aberta
+    {
+        // entradas da barra: (indice inicial, rotulo, pasta?)
+        let mut entries: Vec<(usize, String, bool)> = Vec::new();
+        let mut seen_folders: Vec<String> = Vec::new();
+        for (i, f) in b.favs.iter().enumerate() {
+            if f.folder.trim().is_empty() {
+                entries.push((i, f.title.clone(), false));
+            } else if !seen_folders.contains(&f.folder) {
+                seen_folders.push(f.folder.clone());
+                entries.push((i, f.folder.clone(), true));
+            }
+        }
         let mut fx = 10;
-        for (i, f) in favs.iter().enumerate() {
-            let tw = text_w_pub(f.title.as_str(), 12) + 40;
-            // reserva espaco do botao >> quando ainda ha favorito depois
-            let reserve = if i + 1 < favs.len() { 44 } else { 10 };
+        for (ei, (i, label, is_folder)) in entries.iter().enumerate() {
+            let tw = text_w_pub(label.as_str(), 12) + 40;
+            let reserve = if ei + 1 < entries.len() { 44 } else { 10 };
             let fw = tw.clamp(76, 190).min(w - fx - reserve);
             if fw < 56 {
-                l.fav_overflow_from = Some(i);
+                l.fav_overflow_from = Some(*i);
                 break;
             }
-            l.favs.push((rr(fx, y + 5, fw, FAV_H - 10), i));
+            l.favs.push((rr(fx, y + 5, fw, FAV_H - 10), *i, label.clone(), *is_folder));
             fx += fw + 6;
-            if fx > w - 54 && i + 1 < favs.len() {
-                l.fav_overflow_from = Some(i + 1);
+            if fx > w - 54 && ei + 1 < entries.len() {
+                l.fav_overflow_from = Some(entries[ei + 1].0);
                 break;
             }
         }
@@ -745,7 +756,7 @@ fn hit_code(l: &Layout, pt: POINT) -> i32 {
     for (r, c) in &l.btns {
         if in_rect(pt, *r) { return *c as i32; }
     }
-    for (r, i) in &l.favs {
+    for (r, i, _, _) in &l.favs {
         if in_rect(pt, *r) { return 2000 + *i as i32; }
     }
     if in_rect(pt, l.omni) { return 3000; }
@@ -967,16 +978,28 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             }
         }
 
-        // ---- barra de favoritos: pilulas com icone e nome
+        // ---- barra de favoritos: faixa sempre visivel embaixo do
+        // endereco (mesmo vazia), pilulas com icone e nome
+        {
+            let strip = CreateSolidBrush(pal.chrome);
+            let sr = rr(0, TAB_H + TOOL_H, rc_all.right, FAV_H);
+            let oldb = SelectObject(hdc, strip.into());
+            let _ = PatBlt(hdc, sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, PATCOPY);
+            let _ = SelectObject(hdc, oldb);
+            let _ = DeleteObject(strip.into());
+            if l.favs.is_empty() {
+                txt(hdc, "Favoritos", rr(14, TAB_H + TOOL_H, 120, FAV_H), pal.text_dim, 12, false, false);
+            }
+        }
         if !l.favs.is_empty() {
             let font_f = make_font(12);
-            for (r, fi) in &l.favs {
+            for (r, fi, label, is_folder) in &l.favs {
                 let h = hov == 2000 + *fi as i32;
                 let br = CreateSolidBrush(if h { pal.hover } else { pal.fav });
                 round_fill(hdc, *r, 13, br);
                 let _ = DeleteObject(br.into());
                 if let Some(f) = b.favs.get(*fi) {
-                    let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) };
+                    let drew = if *is_folder { false } else { unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) } };
                     if !drew {
                         let av = CreateSolidBrush(pal.accent);
                         ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 4, 4, av);
@@ -986,7 +1009,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                     let old = set_font(hdc, font_f);
                     let _ = SetBkMode(hdc, TRANSPARENT);
                     let _ = SetTextColor(hdc, pal.text);
-                    let mut wv = wide(&f.title);
+                    let mut wv = wide(label);
                     let _ = DrawTextW(hdc, &mut wv, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                     let _ = SelectObject(hdc, old);
                 }
@@ -1013,6 +1036,16 @@ thread_local! {
 }
 fn edit_dirty() -> bool { EDIT_DIRTY.with(|d| d.get()) }
 pub fn set_edit_dirty(v: bool) { EDIT_DIRTY.with(|d| d.set(v)); }
+/// Endereco limpo igual Chrome: so o dominio quando nao esta editando.
+fn display_url(url: &str) -> String {
+    let u = url.trim();
+    if u.is_empty() || u.starts_with("about:") || u.starts_with("data:") { return String::new(); }
+    let rest = u.split("://").nth(1).unwrap_or(u);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host.rsplit('@').next().unwrap_or(host);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
 fn set_edit_text(edit: HWND, text: &str) {
     unsafe {
         EDIT_SYNCING.with(|d| d.set(true));
@@ -1047,7 +1080,8 @@ pub fn refresh_chrome(b: &mut Browser) {
             // so nao sobrescreve enquanto a pessoa esta digitando de verdade.
             if !edit_dirty() {
                 let url = b.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-                set_edit_text(e, &url);
+                let focused = GetFocus() == e;
+                set_edit_text(e, if focused { &url } else { &display_url(&url) });
             }
         }
     }
@@ -2903,13 +2937,24 @@ fn handle_click(hwnd: HWND, b: &mut Browser, l: &Layout, pt: POINT) {
         }
         return;
     }
-    // favoritos
-    for (r, i) in &l.favs {
+    // favoritos (pasta abre menu com os itens dela)
+    for (r, i, label, is_folder) in &l.favs {
         if in_rect(pt, *r) {
-            let favs = b.favs.clone();
-            if let Some(f) = favs.get(*i) {
-                let url = f.url.clone();
-                b.open_tab(&url, false);
+            if *is_folder {
+                let mut items: Vec<MItem> = Vec::new();
+                for (j, f) in b.favs.iter().enumerate() {
+                    if &f.folder == label && items.len() < 18 {
+                        items.push(mi(100 + j as i32, &f.title, "", 45));
+                    }
+                }
+                if items.is_empty() { items.push(mi(13, "Gerenciar favoritos", "", 45)); }
+                show_menu_items(hwnd, items, *r);
+            } else {
+                let favs = b.favs.clone();
+                if let Some(f) = favs.get(*i) {
+                    let url = f.url.clone();
+                    b.open_tab(&url, false);
+                }
             }
             return;
         }
@@ -3636,6 +3681,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                     EN_SETFOCUS => {
                         hide_find(hwnd);
+                        // ao clicar, endereco completo para editar/copiar
+                        if let Some(p) = browser_ptr(hwnd) {
+                            let url = (*p).active_tab().map(|t| t.url.clone()).unwrap_or_default();
+                            if !url.is_empty() {
+                                set_edit_text(edit, &url);
+                                let _ = SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -4227,9 +4280,17 @@ fn main() {
 
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
-        if !saved.chrome_import_prompted && store::chrome_bookmarks_path().is_some() {
-            let mut st=store::load_settings(); st.chrome_import_prompted=true; store::save_settings(&st);
-            import_chrome_ui(hwnd);
+        // Importacao automatica dos favoritos do Chrome (pedido do
+        // Diego): uma vez, mantendo ordem e pastas na barra. A flag
+        // antiga de "perguntado" nao bloqueia quem ficou sem barra.
+        if !saved.chrome_auto_imported && store::chrome_bookmarks_path().is_some() {
+            if let Ok(n) = store::import_chrome_favorites() {
+                if n > 0 {
+                    let mut st=store::load_settings();
+                    st.chrome_auto_imported=true; st.chrome_import_prompted=true;
+                    store::save_settings(&st);
+                }
+            }
             if let Some(b)=browser_ptr(hwnd){(*b).favs=store::load_favorites();(*b).settings=store::load_settings();refresh_chrome(&mut *b);}
         }
 

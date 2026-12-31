@@ -229,6 +229,8 @@ pub struct Settings {
     pub high_contrast: bool,
     #[serde(default)]
     pub chrome_import_prompted: bool,
+    #[serde(default)]
+    pub chrome_auto_imported: bool,
     #[serde(default = "yes")]
     pub offer_passwords: bool,
 }
@@ -263,6 +265,7 @@ impl Default for Settings {
             font_scale: 1.0,
             high_contrast: false,
             chrome_import_prompted: false,
+            chrome_auto_imported: false,
             offer_passwords: true,
         }
     }
