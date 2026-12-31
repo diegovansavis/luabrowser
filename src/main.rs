@@ -1081,7 +1081,8 @@ pub fn refresh_chrome(b: &mut Browser) {
             if !edit_dirty() {
                 let url = b.active_tab().map(|t| t.url.clone()).unwrap_or_default();
                 let focused = GetFocus() == e;
-                set_edit_text(e, if focused { &url } else { &display_url(&url) });
+                let shown = if focused { url.clone() } else { display_url(&url) };
+                set_edit_text(e, &shown);
             }
         }
     }
