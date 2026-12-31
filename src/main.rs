@@ -483,17 +483,17 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
         B_RELOAD => {
             let r = 6 * u;
             // arco aproximado por segmentos
-            let a0 = -40f64;
+            let a0 = -40f64.to_radians();
             let mut prev: Option<(i32, i32)> = None;
             for i in 0..=8 {
-                let a = a0 + i as f64 * 3.4f64.to_radians();
+                let a = a0 + i as f64 * 34f64.to_radians();
                 let x = (cx as f64 + r as f64 * a.cos()) as i32;
                 let y = (cy as f64 + r as f64 * a.sin()) as i32;
                 if let Some((px, py)) = prev { line(hdc, px, py, x, y, p); }
                 prev = Some((x, y));
             }
             // ponta da seta no fim do arco
-            let ea = a0 + 8.0 * 3.4f64.to_radians();
+            let ea = a0 + 8.0 * 34f64.to_radians();
             let ex = (cx as f64 + r as f64 * ea.cos()) as i32;
             let ey = (cy as f64 + r as f64 * ea.sin()) as i32;
             poly(hdc, &[(ex - 5 * u, ey - 2 * u), (ex + u, ey - 4 * u), (ex + 2 * u, ey + 3 * u)], p);
@@ -528,9 +528,9 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
         }
         // menu: tres pontos
         B_MENU => {
-            for dx in [-5 * u, 0, 5 * u] {
+            for dy in [-6 * u, 0, 6 * u] {
                 let b = CreateSolidBrush(color);
-                ell(hdc, cx + dx, cy, 2 * u, 2 * u, b);
+                ell(hdc, cx, cy + dy, 2 * u, 2 * u, b);
                 let _ = DeleteObject(b.into());
             }
         }
@@ -541,17 +541,17 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
         }
         // cadeado
         30 => {
-            let bw = 8 * u;
-            let bh = 6 * u;
+            let bw = 11 * u;
+            let bh = 8 * u;
             let bx = cx - bw / 2;
-            let by = cy - bh / 2 + u;
-            circ(hdc, cx, by - 2 * u, 3 * u, p);
+            let by = cy - bh / 2 + 2 * u;
+            circ(hdc, cx, by - 2 * u, 4 * u, p);
             // corpo do cadeado (arco superior)
             let oldb = SelectObject(hdc, GetStockObject(NULL_BRUSH).into());
             let _ = SelectObject(hdc, p.into());
             let _ = Rectangle(hdc, bx, by, bx + bw, by + bh);
             let _ = SelectObject(hdc, oldb);
-            line(hdc, cx, by, cx, by + 2 * u, p);
+            line(hdc, cx, by + 2 * u, cx, by + 5 * u, p);
         }
         // aviso (triangulo + !)
         31 => {
@@ -863,9 +863,9 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         if warn {
             icon(hdc, 31, lcx, lcy, 15, pal.danger);
         } else if secure {
-            icon(hdc, 30, lcx, lcy, 15, pal.ok);
+            icon(hdc, 30, lcx, lcy, 18, pal.ok);
         } else {
-            icon(hdc, 30, lcx, lcy, 15, pal.text_dim);
+            icon(hdc, 30, lcx, lcy, 18, pal.text_dim);
         }
 
         // escudo dentro da barra (direita): estado + contador real
@@ -3429,7 +3429,7 @@ fn main() {
             0, 0, 100, 20, Some(hwnd), Some(HMENU(ID_EDIT as usize as *mut core::ffi::c_void)), None, None,
         ) { Ok(h) => h, Err(_) => HWND::default() };
         subclass_edit(edit);
-        let _ = SendMessageW(edit, WM_SETFONT, Some(WPARAM(make_font(13).0 as usize)), Some(LPARAM(1)));
+        let _ = SendMessageW(edit, WM_SETFONT, Some(WPARAM(make_font(14).0 as usize)), Some(LPARAM(1)));
 
         // lista suspensa de sugestoes (escondida ate digitar), owner-draw
         let sug = match CreateWindowExW(
