@@ -1,5 +1,6 @@
-1. Importação do Chrome corrigida: todos os perfis são conferidos, sem pular nenhum, inclusive o Profile 4.
-2. Favoritos da conta Google (arquivo AccountBookmarks) agora são lidos junto com os do aparelho.
-3. Cada perfil do Chrome aparece na lista com nome e quantidade de favoritos para você escolher.
-4. Importar mantém ordem e pastas dos favoritos na barra.
-5. Log de erro da importação mostra cada perfil conferido, sem dados pessoais.
+1. Interface refeita: topo, abas, endereço e barra de favoritos com visual executivo da Lua, espaçado e sem piscar ao passar o mouse.
+2. Barra de favoritos mostra os favoritos importados do Chrome na hora, com ícone, pastas e botão para os que não couberem.
+3. Histórico, downloads, favoritos, extensões, configurações e conta Lua em janelas no meio da tela, em cartões limpos, sem texto cortado nem link inteiro grudado.
+4. Menu principal maior e estável, sem bug ao passar o mouse.
+5. Nova guia bonita, com busca em destaque e favoritos em mosaico.
+6. Importação de todos os perfis do Chrome e conta Lua com sincronização continuam funcionando.

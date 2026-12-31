@@ -807,9 +807,9 @@ fn html_esc(s: &str) -> String {
 fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
     let dark = crate::theme_dark();
     let (bg, card, text, dim, accent, field, border) = if dark {
-        ("#10141C", "#1A2130", "#E9ECF4", "#98A1B5", "#3D63F2", "#161B26", "#2A3346")
+        ("radial-gradient(1100px 620px at 50% -10%,#26335C 0%,#141A2C 46%,#0D1220 100%)", "#1E2740", "#F4F7FF", "#AAB4C8", "#5B8CFF", "#171E33", "#33415F")
     } else {
-        ("#F2F5FB", "#FFFFFF", "#1F2433", "#5B6478", "#3D63F2", "#FFFFFF", "#D5DCEA")
+        ("radial-gradient(1100px 620px at 50% -10%,#DCE7FF 0%,#EEF2FB 48%,#F7F9FD 100%)", "#FFFFFF", "#171E33", "#5A657D", "#2B5CE6", "#FFFFFF", "#C9D3E6")
     };
     let engine = if settings.search_engine.contains("{q}") {
         settings.search_engine.clone()
@@ -818,7 +818,7 @@ fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
     };
     let engine_js = serde_json::to_string(&engine).unwrap_or_else(|_| "\"https://www.google.com/search?q={q}\"".into());
     let mut tiles = String::new();
-    for f in favs.iter().take(8) {
+    for f in favs.iter().take(10) {
         let letter = f.title.chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
         let inner = if let Some(uri) = crate::favicon::data_uri_for(&f.url) {
             format!("<img src='{uri}' style='width:26px;height:26px;object-fit:contain'>")
@@ -840,21 +840,21 @@ fn newtab_html(settings: &store::Settings, favs: &[store::Favorite]) -> String {
 <!--VZ_NTP-->\
 <style>\
 *{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:{bg};color:{text};font-family:'Segoe UI',system-ui,sans-serif}}\
-.logo{{width:76px;height:76px;border-radius:50%;background:#171E4D;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(23,30,77,.35);margin-bottom:14px;overflow:hidden}}.logo svg{{width:76px;height:76px;display:block}}\
-h1{{font-size:22px;font-weight:600;margin:0 0 4px}}.sub{{color:{dim};font-size:13px;margin-bottom:34px}}\
-.sbox{{display:flex;align-items:center;width:min(560px,86vw);height:52px;background:{field};border:1px solid {border};border-radius:26px;padding:0 8px 0 20px;box-shadow:0 4px 18px rgba(20,30,60,.08)}}\
-.sbox input{{flex:1;border:0;outline:0;background:transparent;color:{text};font-size:15px;font-family:inherit}}\
-.sbox button{{width:38px;height:38px;border:0;border-radius:50%;background:{accent};color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none}}\
-.grid{{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-top:44px;max-width:640px}}\
-.tile{{display:flex;flex-direction:column;align-items:center;width:92px;text-decoration:none;color:{text}}}\
-.av{{width:46px;height:46px;border-radius:12px;background:{card};border:1px solid {border};display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:600;color:{accent};margin-bottom:8px}}\
-.nm{{font-size:12px;color:{dim};max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}\
+.logo{{width:92px;height:92px;border-radius:50%;background:#171E4D;display:flex;align-items:center;justify-content:center;box-shadow:0 14px 36px rgba(10,16,40,.45);margin-bottom:18px;overflow:hidden}}.logo svg{{width:92px;height:92px;display:block}}\
+h1{{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:0 0 6px}}.sub{{color:{dim};font-size:14px;margin-bottom:36px}}\
+.sbox{{display:flex;align-items:center;width:min(620px,88vw);height:58px;background:{field};border:1px solid {border};border-radius:29px;padding:0 9px 0 24px;box-shadow:0 12px 34px rgba(8,14,36,.28)}}.sbox:focus-within{{border-color:{accent};box-shadow:0 0 0 3px rgba(91,140,255,.28),0 12px 34px rgba(8,14,36,.28)}}\
+.sbox input{{flex:1;border:0;outline:0;background:transparent;color:{text};font-size:16px;font-family:inherit}}\
+.sbox button{{width:42px;height:42px;border:0;border-radius:50%;background:{accent};color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none}}\
+.grid{{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:46px;max-width:760px;padding:0 16px}}\
+.tile{{display:flex;flex-direction:column;align-items:center;width:104px;padding:14px 6px 12px;border-radius:18px;text-decoration:none;color:{text};transition:background .15s,transform .15s}}.tile:hover{{background:{card};transform:translateY(-2px)}}\
+.av{{width:52px;height:52px;border-radius:50%;background:{card};border:1px solid {border};display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:{accent};margin-bottom:9px;box-shadow:0 6px 16px rgba(8,14,36,.22)}}\
+.nm{{font-size:12px;color:{dim};max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}\
 .hint{{color:{dim};font-size:13px;max-width:380px;text-align:center;line-height:1.5}}\
 .foot{{position:fixed;bottom:14px;font-size:11px;color:{dim}}}\
 </style></head><body><div class='logo'><svg viewBox='0 0 100 100' aria-label='Lua Browser'><circle cx='50' cy='50' r='50' fill='#171E4D'/><path d='M58 14a30 30 0 1 0 24 43A34 34 0 0 1 58 14z' fill='#E9C46A'/><path d='M27 66h46l-7 8H35z' fill='#fff'/><path d='M14 82c12-8 24 6 36-2s24 6 36-2' fill='none' stroke='#E9C46A' stroke-width='3' stroke-linecap='round'/><path d='M14 90c12-8 24 6 36-2s24 6 36-2' fill='none' stroke='#fff' stroke-width='3' stroke-linecap='round'/></svg></div><h1>Lua Browser</h1>\
 <div class='sub'>Busca ou digite um endereço na barra acima</div>\
 <form class='sbox' id='f'><input id='q' placeholder='Pesquisar ou digitar endereço' autocomplete='off' spellcheck='false' autofocus><button type='submit' aria-label='Pesquisar' title='Pesquisar'><svg viewBox='0 0 24 24' width='19' height='19' fill='none' stroke='#fff' stroke-width='2.4' stroke-linecap='round'><circle cx='10.5' cy='10.5' r='6.5'/><path d='M15.5 15.5 L21 21'/></svg></button></form>\
-{tiles_html}<div class='foot'>Escudo de anúncios ativo · Nada de rastreador à toa</div>\
+{tiles_html}<div class='foot'>🌙 Lua Browser · Escudo de anúncios ativo · Seus favoritos sincronizam na conta Lua</div>\
 <script>\
 document.getElementById('f').addEventListener('submit',function(e){{e.preventDefault();\
 var q=document.getElementById('q').value.trim();if(!q)return;\

@@ -46,11 +46,11 @@ pub const WM_VZ_UPDATE_AVAILABLE: u32 = WM_APP + 11;
 pub const WM_VZ_UPDATE_PROGRESS: u32 = WM_APP + 12;
 pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
 
-const TAB_H: i32 = 44;
-const TOOL_H: i32 = 56;
-const FAV_H: i32 = 36;
-const BTN: i32 = 36;
-const OMNI_H: i32 = 40;
+const TAB_H: i32 = 46;
+const TOOL_H: i32 = 58;
+const FAV_H: i32 = 38;
+const BTN: i32 = 38;
+const OMNI_H: i32 = 42;
 const MIN_W: i32 = 860;
 const MIN_H: i32 = 540;
 const ID_EDIT: i32 = 100;
@@ -69,20 +69,20 @@ const fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | (g << 8) | (b <<
 // identidade visual do Lua Browser: azul eletrico + acento violeta.
 // tema claro
 const C_LIGHT: Theme = Theme {
-    chrome: rgb(0xEE, 0xF1, 0xF7), chrome2: rgb(0xE4, 0xE9, 0xF2), tab: rgb(0xD8, 0xDF, 0xEB), tab_act: rgb(0xFF, 0xFF, 0xFF),
-    tab_hov: rgb(0xE2, 0xE8, 0xF3), text: rgb(0x1C, 0x23, 0x33), text_dim: rgb(0x55, 0x60, 0x6F),
-    field: rgb(0xFF, 0xFF, 0xFF), field_brd: rgb(0xC3, 0xCD, 0xDF), accent: rgb(0x1A, 0x6F, 0xD6), accent2: rgb(0xCF, 0x5C, 0xFF),
-    hover: rgb(0xDD, 0xE3, 0xF0), fav: rgb(0xF4, 0xF7, 0xFC), menu_bg: rgb(0xFF, 0xFF, 0xFF), menu_hov: rgb(0xEA, 0xF0, 0xF9),
-    menu_line: rgb(0xE3, 0xE8, 0xF1), star: rgb(0xE8, 0xA0, 0x20), danger: rgb(0xD6, 0x45, 0x45), ok: rgb(0x2E, 0x9E, 0x4F),
+    chrome: rgb(0xE8, 0xEC, 0xF5), chrome2: rgb(0xF7, 0xF9, 0xFD), tab: rgb(0xDA, 0xE1, 0xEF), tab_act: rgb(0xFF, 0xFF, 0xFF),
+    tab_hov: rgb(0xE4, 0xE9, 0xF4), text: rgb(0x17, 0x1E, 0x33), text_dim: rgb(0x5A, 0x65, 0x7D),
+    field: rgb(0xEE, 0xF2, 0xF9), field_brd: rgb(0xC9, 0xD3, 0xE6), accent: rgb(0x2B, 0x5C, 0xE6), accent2: rgb(0xD9, 0xA4, 0x21),
+    hover: rgb(0xDE, 0xE6, 0xF3), fav: rgb(0xF7, 0xF9, 0xFD), menu_bg: rgb(0xFF, 0xFF, 0xFF), menu_hov: rgb(0xEA, 0xEF, 0xF9),
+    menu_line: rgb(0xDE, 0xE5, 0xF0), star: rgb(0xD9, 0xA4, 0x21), danger: rgb(0xD6, 0x45, 0x45), ok: rgb(0x1E, 0x8E, 0x4A),
     pv: false,
 };
 // tema escuro
 const C_DARK: Theme = Theme {
-    chrome: rgb(0x20, 0x23, 0x2A), chrome2: rgb(0x28, 0x2C, 0x34), tab: rgb(0x2B, 0x30, 0x38), tab_act: rgb(0x3A, 0x41, 0x4D),
-    tab_hov: rgb(0x33, 0x39, 0x44), text: rgb(0xFF, 0xFF, 0xFF), text_dim: rgb(0xC3, 0xCB, 0xD6),
-    field: rgb(0x15, 0x18, 0x1E), field_brd: rgb(0x4A, 0x53, 0x61), accent: rgb(0x6E, 0xA8, 0xFF), accent2: rgb(0xB1, 0x8C, 0xFF),
-    hover: rgb(0x3A, 0x41, 0x4D), fav: rgb(0x2A, 0x2F, 0x37), menu_bg: rgb(0x2B, 0x30, 0x38), menu_hov: rgb(0x3A, 0x41, 0x4D),
-    menu_line: rgb(0x45, 0x4D, 0x59), star: rgb(0xF5, 0xB8, 0x3D), danger: rgb(0xF0, 0x70, 0x5F), ok: rgb(0x5C, 0xC9, 0x8A),
+    chrome: rgb(0x13, 0x17, 0x24), chrome2: rgb(0x1B, 0x21, 0x30), tab: rgb(0x20, 0x27, 0x36), tab_act: rgb(0x2A, 0x33, 0x48),
+    tab_hov: rgb(0x26, 0x2F, 0x42), text: rgb(0xF4, 0xF7, 0xFF), text_dim: rgb(0xAA, 0xB4, 0xC8),
+    field: rgb(0x11, 0x17, 0x22), field_brd: rgb(0x39, 0x44, 0x5C), accent: rgb(0x6E, 0xA8, 0xFF), accent2: rgb(0xE9, 0xC4, 0x6A),
+    hover: rgb(0x32, 0x3D, 0x55), fav: rgb(0x1B, 0x21, 0x30), menu_bg: rgb(0x20, 0x27, 0x36), menu_hov: rgb(0x2E, 0x38, 0x50),
+    menu_line: rgb(0x39, 0x44, 0x5C), star: rgb(0xE9, 0xC4, 0x6A), danger: rgb(0xF0, 0x70, 0x5F), ok: rgb(0x5C, 0xC9, 0x8A),
     pv: true,
 };
 // janela anonima: acento violeta em qualquer tema (identidade clara)
@@ -769,7 +769,12 @@ fn set_hover(hwnd: HWND, code: i32) {
         if old != code { h.set(code); true } else { false }
     });
     if changed {
-        unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+        unsafe {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let top = rr(0, 0, rc.right, TAB_H + TOOL_H + FAV_H);
+            let _ = InvalidateRect(Some(hwnd), Some(&top), false);
+        }
     }
 }
 
@@ -793,7 +798,15 @@ fn sync_anim_timer(hwnd: HWND, b: &Browser) {
 fn draw_chrome(hwnd: HWND, b: &Browser) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
+        let screen_hdc = BeginPaint(hwnd, &mut ps);
+        // buffer duplo: desenha fora da tela e entrega de uma vez,
+        // sem piscar nem sobrepor ao passar o mouse
+        let mut client_rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client_rc);
+        let mem_hdc = CreateCompatibleDC(Some(screen_hdc));
+        let mem_bmp = CreateCompatibleBitmap(screen_hdc, client_rc.right.max(1), client_rc.bottom.max(1));
+        let mem_old = SelectObject(mem_hdc, mem_bmp.into());
+        let hdc = mem_hdc;
         let l = compute_layout(hwnd, b);
         let priv_ = b.active_tab().map(|t| t.private).unwrap_or(false);
         let pal = chrome_theme(priv_);
@@ -811,6 +824,10 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let mut rc_all = RECT { left: 0, top: 0, right: l.content.right, bottom: l.chrome_h };
         let _ = FillRect(hdc, &rc_all, bg);
         let _ = DeleteObject(bg.into());
+        let bg2 = CreateSolidBrush(pal.chrome2);
+        let rc_tool = rr(0, TAB_H, l.content.right, TOOL_H + FAV_H);
+        let _ = FillRect(hdc, &rc_tool, bg2);
+        let _ = DeleteObject(bg2.into());
 
         // ---- faixa de abas: pilulas arredondadas
         let font_tab = make_font(13);
@@ -822,7 +839,12 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let t = &b.tabs[*ti];
             let fill = if active { pal.tab_act } else if h { pal.tab_hov } else { pal.tab };
             let br = CreateSolidBrush(fill);
-            round_fill(hdc, *r, 9, br);
+            round_fill(hdc, *r, 11, br);
+            if active {
+                let gb = CreateSolidBrush(pal.accent2);
+                round_fill(hdc, rr(r.left + 14, r.bottom - 3, (r.right - r.left - 28).max(10), 3), 2, gb);
+                let _ = DeleteObject(gb.into());
+            }
             let _ = DeleteObject(br.into());
             // barra de identidade da aba anonima
             if t.private {
@@ -989,29 +1011,35 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         // ---- barra de favoritos: faixa sempre visivel embaixo do
         // endereco (mesmo vazia), pilulas com icone e nome
         {
-            let strip = CreateSolidBrush(pal.chrome);
+            let strip = CreateSolidBrush(pal.fav);
             let sr = rr(0, TAB_H + TOOL_H, rc_all.right, FAV_H);
             let oldb = SelectObject(hdc, strip.into());
             let _ = PatBlt(hdc, sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, PATCOPY);
             let _ = SelectObject(hdc, oldb);
             let _ = DeleteObject(strip.into());
             if l.favs.is_empty() {
-                txt(hdc, "Favoritos", rr(14, TAB_H + TOOL_H, 120, FAV_H), pal.text_dim, 12, false, false);
+                txt(hdc, "☆  Favoritos aparecem aqui — importe do Chrome pelo menu", rr(14, TAB_H + TOOL_H, 520, FAV_H), pal.text_dim, 12, false, false);
             }
         }
         if !l.favs.is_empty() {
             let font_f = make_font(12);
             for (r, fi, label, is_folder) in &l.favs {
                 let h = hov == 2000 + *fi as i32;
-                let br = CreateSolidBrush(if h { pal.hover } else { pal.fav });
-                round_fill(hdc, *r, 13, br);
-                let _ = DeleteObject(br.into());
+                if h {
+                    let br = CreateSolidBrush(pal.hover);
+                    round_fill(hdc, *r, 14, br);
+                    let _ = DeleteObject(br.into());
+                }
                 if let Some(f) = b.favs.get(*fi) {
-                    let drew = if *is_folder { false } else { unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) } };
-                    if !drew {
-                        let av = CreateSolidBrush(pal.accent);
-                        ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 4, 4, av);
-                        let _ = DeleteObject(av.into());
+                    if *is_folder {
+                        icon(hdc, 45, r.left + 15, (r.top + r.bottom) / 2, 16, pal.accent2);
+                    } else {
+                        let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 8, (r.top + r.bottom) / 2 - 7, 14) };
+                        if !drew {
+                            let av = CreateSolidBrush(pal.accent);
+                            ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 4, 4, av);
+                            let _ = DeleteObject(av.into());
+                        }
                     }
                     let mut tr = RECT { left: r.left + 26, top: r.top, right: r.right - 8, bottom: r.bottom };
                     let old = set_font(hdc, font_f);
@@ -1033,6 +1061,10 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let _ = SelectObject(hdc, oldp);
         let _ = DeleteObject(pen.into());
 
+        let _ = BitBlt(screen_hdc, 0, 0, client_rc.right, client_rc.bottom, Some(mem_hdc), 0, 0, SRCCOPY);
+        let _ = SelectObject(mem_hdc, mem_old);
+        let _ = DeleteObject(mem_bmp.into());
+        let _ = DeleteDC(mem_hdc);
         let _ = EndPaint(hwnd, &ps);
         rc_all.top = 0;
     }
@@ -1073,7 +1105,7 @@ fn apply_titlebar_theme(hwnd: HWND) {
 pub fn refresh_chrome(b: &mut Browser) {
     unsafe {
         apply_titlebar_theme(b.hwnd);
-        let _ = InvalidateRect(Some(b.hwnd), None, true);
+        let _ = InvalidateRect(Some(b.hwnd), None, false);
         sync_anim_timer(b.hwnd, b);
         // titulo da janela segue a aba ativa
         if let Some(t) = b.active_tab() {
@@ -1098,6 +1130,17 @@ pub fn refresh_chrome(b: &mut Browser) {
 
 pub fn refresh_chrome_pub(b: &mut Browser) {
     refresh_chrome(b);
+}
+
+/// Janela principal dona de um dialogo auxiliar. Dialogo owned (top-level
+/// com owner) NAO tem pai: GetAncestor(GA_PARENT) devolvia invalido e a
+/// importacao salvava os favoritos sem nunca recarregar a barra.
+fn owner_window(hwnd: HWND) -> HWND {
+    unsafe {
+        let o = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
+        if !o.is_invalid() { return o; }
+        GetAncestor(hwnd, GA_ROOTOWNER)
+    }
 }
 
 fn browser_ptr(hwnd: HWND) -> Option<*mut Browser> {
@@ -1563,9 +1606,9 @@ struct MenuModel {
     born: u32, // GetTickCount da criacao (carencia contra roubo de foco)
 }
 
-const ROW_H: i32 = 36;
-const MENU_W: i32 = 308;
-const MENU_PAD: i32 = 8;
+const ROW_H: i32 = 39;
+const MENU_W: i32 = 344;
+const MENU_PAD: i32 = 10;
 
 fn menu_model(hwnd: HWND) -> Option<*mut MenuModel> {
     let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
@@ -1598,7 +1641,13 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_PAINT => {
             let Some(m) = menu_model(hwnd) else { return LRESULT(0) };
             let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
+            let screen_hdc = BeginPaint(hwnd, &mut ps);
+            let mut mrc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut mrc);
+            let mem_hdc = CreateCompatibleDC(Some(screen_hdc));
+            let mem_bmp = CreateCompatibleBitmap(screen_hdc, mrc.right.max(1), mrc.bottom.max(1));
+            let mem_old = SelectObject(mem_hdc, mem_bmp.into());
+            let hdc = mem_hdc;
             let pal = theme();
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
@@ -1664,6 +1713,10 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             let _ = SelectObject(hdc, oldf);
             let _ = DeleteObject(font.into());
+            let _ = BitBlt(screen_hdc, 0, 0, mrc.right, mrc.bottom, Some(mem_hdc), 0, 0, SRCCOPY);
+            let _ = SelectObject(mem_hdc, mem_old);
+            let _ = DeleteObject(mem_bmp.into());
+            let _ = DeleteDC(mem_hdc);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -2128,6 +2181,20 @@ fn mk_static(hwnd: HWND, text: &str, r: RECT) {
     }
 }
 
+fn mk_title(hwnd: HWND, text: &str, sub: &str) {
+    unsafe {
+        let wv = wide(text);
+        if let Ok(c) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), PCWSTR(wv.as_ptr()),
+            WS_CHILD | WS_VISIBLE, 24, 18, 620, 30, Some(hwnd), None, None, None) {
+            let f = make_font_bold(18, true);
+            let _ = SendMessageW(c, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+        }
+        if !sub.is_empty() {
+            mk_static(hwnd, sub, rr(24, 50, 620, 22));
+        }
+    }
+}
+
 fn mk_button(hwnd: HWND, text: &str, id: i32, r: RECT) {
     unsafe {
         let wv = wide(text);
@@ -2161,11 +2228,18 @@ fn draw_pill_button(di: &DRAWITEMSTRUCT, primary: bool) {
         let _ = FillRect(di.hDC, &rc, bg);
         let _ = DeleteObject(bg.into());
         let pressed = (di.itemState.0 & ODS_SELECTED.0) != 0;
+        let focused = (di.itemState.0 & ODS_FOCUS.0) != 0;
         let color = if primary { if pressed { rgb(0x15,0x5C,0xB8) } else { pal.accent } }
                     else if pressed { pal.hover } else { pal.field };
         let brush = CreateSolidBrush(color);
         round_fill(di.hDC, rc, rc.bottom - rc.top, brush);
         let _ = DeleteObject(brush.into());
+        if focused {
+            let pen = pen_c(pal.accent2, 2);
+            let hollow = GetStockObject(HOLLOW_BRUSH);
+            round_stroke(di.hDC, rr(rc.left + 1, rc.top + 1, rc.right - rc.left - 2, rc.bottom - rc.top - 2), rc.bottom - rc.top, HBRUSH(hollow.0), pen);
+            let _ = DeleteObject(pen.into());
+        }
         if !primary {
             let pen = pen_c(pal.field_brd, 1);
             let hollow = GetStockObject(HOLLOW_BRUSH);
@@ -2176,6 +2250,55 @@ fn draw_pill_button(di: &DRAWITEMSTRUCT, primary: bool) {
         let n = GetWindowTextW(di.hwndItem, &mut buf);
         let label = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
         txt(di.hDC, &label, rc, if primary { rgb(0xFF,0xFF,0xFF) } else { pal.text }, 13, true, true);
+    }
+}
+
+fn draw_list_item(di: &DRAWITEMSTRUCT) {
+    unsafe {
+        if di.itemID == u32::MAX { return; }
+        let pal = theme();
+        let rc = di.rcItem;
+        let bg = CreateSolidBrush(pal.menu_bg);
+        let _ = FillRect(di.hDC, &rc, bg);
+        let _ = DeleteObject(bg.into());
+        let len = SendMessageW(di.hwndItem, LB_GETTEXTLEN, Some(WPARAM(di.itemID as usize)), None).0;
+        if len <= 0 { return; }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = SendMessageW(di.hwndItem, LB_GETTEXT, Some(WPARAM(di.itemID as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0;
+        if n <= 0 { return; }
+        let label = String::from_utf16_lossy(&buf[..n as usize]);
+        let mut parts = label.splitn(2, '\n');
+        let title = parts.next().unwrap_or("").trim().to_string();
+        let sub_raw = parts.next().unwrap_or("").trim().to_string();
+        // subtitulo limpo: endereco vira so o dominio, sem link inteiro grudado
+        let sub = if sub_raw.starts_with("http://") || sub_raw.starts_with("https://") {
+            display_url(&sub_raw)
+        } else { sub_raw };
+        let selected = (di.itemState.0 & ODS_SELECTED.0) != 0;
+        if selected {
+            let sb = CreateSolidBrush(blend(pal.accent, pal.menu_bg, 16));
+            round_fill(di.hDC, rr(rc.left + 4, rc.top + 3, rc.right - rc.left - 8, rc.bottom - rc.top - 6), 12, sb);
+            let _ = DeleteObject(sb.into());
+            let ab = CreateSolidBrush(pal.accent2);
+            round_fill(di.hDC, rr(rc.left + 4, rc.top + 10, 4, rc.bottom - rc.top - 20), 2, ab);
+            let _ = DeleteObject(ab.into());
+        }
+        // circulo com inicial
+        let cx = rc.left + 30;
+        let cy = (rc.top + rc.bottom) / 2;
+        let av = CreateSolidBrush(if selected { pal.accent } else { pal.hover });
+        ell(di.hDC, cx, cy, 16, 16, av);
+        let _ = DeleteObject(av.into());
+        let initial = title.trim_start_matches("📁 ").chars().next().unwrap_or('•').to_uppercase().next().unwrap_or('•');
+        txt(di.hDC, &initial.to_string(), rr(cx - 16, cy - 11, 32, 22), if selected { rgb(0xFF,0xFF,0xFF) } else { pal.accent }, 13, true, true);
+        let tx = rc.left + 58;
+        let tw = rc.right - tx - 14;
+        if sub.is_empty() {
+            txt(di.hDC, &title, rr(tx, rc.top, tw, rc.bottom - rc.top), pal.text, 13, false, selected);
+        } else {
+            txt(di.hDC, &title, rr(tx, rc.top + 5, tw, 22), pal.text, 13, false, true);
+            txt(di.hDC, &sub, rr(tx, rc.top + 27, tw, 18), pal.text_dim, 11, false, false);
+        }
     }
 }
 
@@ -2200,7 +2323,7 @@ fn open_list_window(owner: HWND, kind: i32) {
         }
         let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",6=>"Importar de outro navegador — Lua Browser",_=>"Downloads"};
         let wv = wide(title);
-        let (ww, wh) = (620, if kind==6{560}else{520});
+        let (ww, wh) = (680, if kind==6{600}else if kind==3||kind==2{590}else{530});
         // Centralizada na janela do Lua (ou na area de trabalho), nunca no canto.
         let mut area = RECT::default();
         if owner.is_invalid() || GetWindowRect(owner, &mut area).is_err() || area.right-area.left < ww {
@@ -2277,64 +2400,67 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let aux = Box::into_raw(Box::new(ListAux { kind, targets, sources }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
 
-            // campo de busca so no historico
-            let (lb_y, lb_h) = if kind == 6 { (92, 196) } else if kind != 2 { (54, 300) } else { (16, 338) };
-            if kind == 6 {
-                mk_static(hwnd, "De qual navegador você quer importar? Login no Google não sincroniza o navegador.", rr(24,20,540,40));
-                mk_static(hwnd, "Escolha um navegador detectado neste PC. Senhas não são importadas.", rr(24,58,540,24));
-            }
+            let (head, sub) = match kind {
+                1 => ("Histórico", "Sites que você abriu. Clique duas vezes para abrir de novo."),
+                3 => ("Favoritos", "Sua barra de favoritos, com pastas. Clique duas vezes para abrir."),
+                4 => ("Senhas salvas", "Guardadas só neste PC, protegidas pelo Windows."),
+                5 => ("Permissões dos sites", "Microfone, câmera, localização e notificações por site."),
+                6 => ("Importar de outro navegador", "Login no Google não sincroniza o navegador. Senhas não são importadas."),
+                _ => ("Downloads", "Arquivos baixados pelo Lua Browser."),
+            };
+            mk_title(hwnd, head, sub);
+            let (lb_y, lb_h) = if kind == 6 { (88, 204) } else if kind != 2 { (136, 292) } else { (88, 340) };
             if kind != 2 && kind != 6 {
                 if let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("EDIT"), PCWSTR::null(),
                     WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | ES_AUTOHSCROLL as u32),
-                    16, 14, 572, 30, Some(hwnd), Some(HMENU(17usize as *mut core::ffi::c_void)), None, None) {
-                    let f = make_font(12);
+                    24, 84, 632, 40, Some(hwnd), Some(HMENU(17usize as *mut core::ffi::c_void)), None, None) {
+                    let f = make_font(13);
                     let _ = SendMessageW(e, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+                    let cue = wide("Pesquisar…");
+                    let _ = SendMessageW(e, 0x1501, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
                 }
             }
             let lb = match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("LISTBOX"), PCWSTR::null(),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32),
-                if kind==6{24}else{16}, lb_y, if kind==6{556}else{572}, lb_h, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32 | LBS_OWNERDRAWFIXED as u32 | LBS_HASSTRINGS as u32),
+                24, lb_y, 632, lb_h, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
-            {
-                let f = make_font(12);
-                let _ = SendMessageW(lb, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
-            }
+            let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(if kind == 6 { 46 } else { 52 })));
             for (label, _) in &items {
                 let wv = wide(label);
                 let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
             }
             let (open_lbl, extra_lbl) = match kind {1=>("Abrir","Limpar histórico"),3=>("Abrir","Remover favorito"),4=>("Abrir site","Remover senha"),5=>("Abrir site","Remover permissão"),6=>("Importar selecionado","Agora não"),_=>("Abrir arquivo","Abrir pasta")};
             if kind == 6 {
-                // checkboxes padrao: favoritos + historico + buscador
                 for (id,label,y) in [(20,"Favoritos da barra (ordem e pastas)",308),(21,"Histórico",340),(22,"Mecanismo de pesquisa",372)] {
                     let wv=wide(label);
-                    if let Ok(cb)=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|BS_AUTOCHECKBOX as u32),24,y,420,26,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){
+                    if let Ok(cb)=CreateWindowExW(WINDOW_EX_STYLE::default(),w!("BUTTON"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|BS_AUTOCHECKBOX as u32),24,y,520,26,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){
                         let _=SendMessageW(cb,BM_SETCHECK,Some(WPARAM(BST_CHECKED.0 as usize)),None);
                         let f=make_font(12);let _=SendMessageW(cb,WM_SETFONT,Some(WPARAM(f.0 as usize)),Some(LPARAM(1)));
                     }
                 }
-                mk_pill_button(hwnd, open_lbl, 10, rr(24, 420, 220, 44));
-                mk_pill_button(hwnd, extra_lbl, 11, rr(260, 420, 140, 44));
-                mk_pill_button(hwnd, "Fechar", 12, rr(444, 420, 120, 44));
-                mk_pill_button(hwnd, "Copiar log de erro", 23, rr(24, 472, 220, 44));
-                mk_pill_button(hwnd, "Importar HTML do Chrome", 24, rr(260, 472, 220, 44));
+                mk_pill_button(hwnd, open_lbl, 10, rr(24, 416, 264, 46));
+                mk_pill_button(hwnd, extra_lbl, 11, rr(300, 416, 172, 46));
+                mk_pill_button(hwnd, "Fechar", 12, rr(484, 416, 172, 46));
+                mk_pill_button(hwnd, "Copiar log de erro", 23, rr(24, 474, 310, 46));
+                mk_pill_button(hwnd, "Importar HTML do Chrome", 24, rr(346, 474, 310, 46));
                 let lb2=GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default();
                 let _=SendMessageW(lb2,LB_SETCURSEL,Some(WPARAM(0)),None);
             } else {
-            mk_button(hwnd, open_lbl, 10, rr(16, 368, 150, 42));
-            mk_button(hwnd, extra_lbl, 11, rr(178, 368, 190, 42));
-            mk_button(hwnd, "Fechar", 12, rr(468, 368, 120, 42));
+                let by = lb_y + lb_h + 16;
+                mk_button(hwnd, open_lbl, 10, rr(24, by, 204, 46));
+                mk_button(hwnd, extra_lbl, 11, rr(238, by, 204, 46));
+                mk_button(hwnd, "Fechar", 12, rr(452, by, 204, 46));
             }
             if kind == 3 {
-                mk_button(hwnd, "Importar navegador", 16, rr(16, 424, 180, 42));
-                mk_button(hwnd, "Importar HTML", 18, rr(208, 424, 180, 42));
-                mk_button(hwnd, "Editar nome/pasta", 19, rr(400, 424, 188, 42));
+                mk_button(hwnd, "Importar navegador", 16, rr(24, 506, 204, 46));
+                mk_button(hwnd, "Importar HTML", 18, rr(238, 506, 204, 46));
+                mk_button(hwnd, "Editar nome/pasta", 19, rr(452, 506, 204, 46));
             }
             if kind == 2 {
-                mk_button(hwnd, "Pausar/Continuar", 13, rr(16, 424, 180, 42));
-                mk_button(hwnd, "Cancelar", 14, rr(208, 424, 180, 42));
-                mk_button(hwnd, "Limpar lista", 15, rr(400, 424, 188, 42));
+                mk_button(hwnd, "Pausar/Continuar", 13, rr(24, 506, 204, 46));
+                mk_button(hwnd, "Cancelar", 14, rr(238, 506, 204, 46));
+                mk_button(hwnd, "Limpar lista", 15, rr(452, 506, 204, 46));
             }
             LRESULT(0)
         }
@@ -2381,7 +2507,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                                 let mut favs = store::load_favorites();
                                 favs.retain(|f| f.url != target);
                                 store::save_favorites(&favs);
-                                let owner = GetAncestor(hwnd, GA_PARENT);
+                                let owner = owner_window(hwnd);
                                 if let Some(b) = browser_ptr(owner) {
                                     (*b).favs = favs;
                                     refresh_chrome(&mut *b);
@@ -2439,15 +2565,20 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        WM_MEASUREITEM => {
+            let mi = lp.0 as *mut MEASUREITEMSTRUCT;
+            if (*mi).CtlID == ID_LIST as u32 { (*mi).itemHeight = 52; }
+            LRESULT(0)
+        }
         WM_DRAWITEM => {
             let di = &*(lp.0 as *const DRAWITEMSTRUCT);
-            draw_pill_button(di, di.CtlID == 10u32);
+            if di.CtlType == ODT_LISTBOX { draw_list_item(di); }
+            else { draw_pill_button(di, di.CtlID == 10u32); }
             LRESULT(1)
         }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
-            let bright = list_aux(hwnd).map(|a| (*a).kind == 6).unwrap_or(false);
-            themed_child(msg, wp, bright).unwrap_or(LRESULT(0))
+            themed_child(msg, wp, true).unwrap_or(LRESULT(0))
         }
         WM_DESTROY => {
             if let Some(aux) = list_aux(hwnd) {
@@ -2495,7 +2626,7 @@ fn activate_selected(hwnd: HWND) {
         if kind == 6 {
             import_selected_browser(hwnd);
         } else if kind == 1 || kind == 3 || kind == 4 || kind == 5 {
-            let owner = GetAncestor(hwnd, GA_PARENT);
+            let owner = owner_window(hwnd);
             post_string(owner, WM_VZ_NAVIGATE, target.split('\u{1}').next().unwrap_or(&target).to_string());
         } else {
             let _ = std::process::Command::new("explorer").arg(&target).spawn();
@@ -2539,7 +2670,7 @@ fn import_selected_browser(hwnd:HWND){unsafe{
     }
     match store::import_from_source(&src,opt){
         Ok(r)=>{
-            let owner=GetAncestor(hwnd,GA_PARENT);
+            let owner=owner_window(hwnd);
             if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites();(*b).settings=store::load_settings();refresh_chrome(&mut *b);}
             let m=wide(&format!("Importado do {}.\n\nFavoritos na barra: {}\nHistórico: {}\nBuscador: {}\n\nSenhas não foram importadas.",src.name,r.favorites,r.history,if r.search_engine{"importado"}else{"mantido"}));
             let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Importação concluída"),MB_ICONINFORMATION|MB_OK);
@@ -2556,14 +2687,14 @@ fn import_browser_ui(owner:HWND){
 }
 fn import_chrome_ui(hwnd:HWND){
     // compatibilidade: botoes antigos agora abrem a escolha completa
-    let owner=unsafe{GetAncestor(hwnd,GA_PARENT)};
+    let owner=owner_window(hwnd);
     import_browser_ui(if owner.is_invalid(){hwnd}else{owner});
 }
 fn pick_file(owner:HWND)->Option<std::path::PathBuf>{
  use windows::Win32::UI::Shell::{FileOpenDialog,IFileOpenDialog,SIGDN_FILESYSPATH,FOS_FORCEFILESYSTEM};
  unsafe{let dlg:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER).ok()?;let _=dlg.SetOptions(FOS_FORCEFILESYSTEM);let title=wide("Escolha o arquivo HTML de favoritos");let _=dlg.SetTitle(PCWSTR(title.as_ptr()));dlg.Show(Some(owner)).ok()?;let item=dlg.GetResult().ok()?;let pw=item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;let text=pw.to_string().ok();CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));text.map(std::path::PathBuf::from)}
 }
-fn import_html_ui(hwnd:HWND){if let Some(path)=pick_file(hwnd){match std::fs::read_to_string(&path){Ok(text)=>{let n=store::merge_favorites(store::parse_bookmarks_html(&text));unsafe{let m=wide(&format!("Favoritos HTML importados. Total processado: {n}."));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONINFORMATION|MB_OK);}}Err(e)=>unsafe{let m=wide(&format!("Nao consegui ler: {e}"));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONERROR|MB_OK);}}}}
+fn import_html_ui(hwnd:HWND){if let Some(path)=pick_file(hwnd){match std::fs::read_to_string(&path){Ok(text)=>{let n=store::merge_favorites(store::parse_bookmarks_html(&text));unsafe{if let Some(b)=browser_ptr(owner_window(hwnd)){(*b).favs=store::load_favorites();refresh_chrome(&mut *b);}let m=wide(&format!("Favoritos HTML importados. Total processado: {n}."));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONINFORMATION|MB_OK);}}Err(e)=>unsafe{let m=wide(&format!("Nao consegui ler: {e}"));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONERROR|MB_OK);}}}}
 fn edit_favorite_ui(hwnd:HWND){unsafe{
  let sel=SendMessageW(GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default(),LB_GETCURSEL,None,None).0 as i32;if sel<0{return;}
  let Some(aux)=list_aux(hwnd)else{return};let target=(&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
@@ -2572,7 +2703,7 @@ fn edit_favorite_ui(hwnd:HWND){unsafe{
  let r=MessageBoxW(Some(hwnd),w!("Mover este favorito para a pasta 'Importados do Chrome'?\n\nSim = pasta Importados do Chrome\nNao = sem pasta, direto na barra"),w!("Editar favorito"),MB_YESNO|MB_ICONQUESTION).0;
  f.folder=if r==IDYES.0 as i32{"Importados do Chrome".into()}else{String::new()};
  store::save_favorites(&favs);
- let owner=GetAncestor(hwnd,GA_PARENT);if let Some(b)=browser_ptr(owner){(*b).favs=favs;refresh_chrome(&mut *b);}
+ let owner=owner_window(hwnd);if let Some(b)=browser_ptr(owner){(*b).favs=favs;refresh_chrome(&mut *b);}
 }}
 
 // ---------------------------------------------------------------- conta Lua
@@ -2610,7 +2741,7 @@ fn sync_account(hwnd:HWND)->Result<String,String>{
  if let Some(obj)=settings.as_object_mut(){for k in ["win_x","win_y","win_w","win_h","win_max","browser_import_done","browser_import_prompt_version","browser_import_source","chrome_import_prompted","chrome_auto_imported"]{obj.remove(k);}}
  let body=serde_json::json!({"favorites":store::load_favorites(),"settings":settings,"history":if hist{serde_json::to_value(store::load_history()).unwrap_or_default()}else{serde_json::json!([])},"consentHistory":hist});
  account_call("PUT","/api/sync",Some(body),true)?;
- let owner=unsafe{GetAncestor(hwnd,GA_PARENT)};
+ let owner=owner_window(hwnd);
  if let Some(b)=browser_ptr(if owner.is_invalid(){hwnd}else{owner}){unsafe{(*b).favs=store::load_favorites();refresh_chrome(&mut *b);}}
  Ok("Favoritos, pastas e configurações sincronizados. Senhas de sites não sincronizam.".into())
 }
@@ -2618,27 +2749,26 @@ fn open_account_window(owner:HWND){unsafe{
  let hinst=HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
  let cls=w!("LuaAccount");
  let _=RegisterClassExW(&WNDCLASSEXW{cbSize:std::mem::size_of::<WNDCLASSEXW>()as u32,style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(account_proc),hInstance:hinst,hIcon:LoadIconW(Some(hinst),PCWSTR(1usize as *const u16)).unwrap_or_default(),hCursor:LoadCursorW(None,IDC_ARROW).unwrap_or_default(),hbrBackground:CreateSolidBrush(COLORREF(0x0038302B)),lpszClassName:cls,..Default::default()});
- let (x,y)=centered_rect(owner,620,680);let title=wide("Conta Lua Browser");
- let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),cls,PCWSTR(title.as_ptr()),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,620,680,Some(owner),None,Some(hinst),None){Ok(h)=>h,Err(_)=>return};
+ let (x,y)=centered_rect(owner,640,730);let title=wide("Conta Lua Browser");
+ let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),cls,PCWSTR(title.as_ptr()),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,640,730,Some(owner),None,Some(hinst),None){Ok(h)=>h,Err(_)=>return};
  dark_title(hwnd);let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);
 }}
 unsafe extern "system" fn account_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
  match msg{
   WM_CREATE=>{
    let acc=store::load_account();
-   mk_static(hwnd,"Conta Lua Browser",rr(28,22,520,30));
-   mk_static(hwnd,if acc.is_some(){"Você está conectado. Sincronize favoritos, pastas e configurações."}else{"Importe do Chrome primeiro, depois crie sua conta para sincronizar tudo."},rr(28,56,540,28));
+   mk_title(hwnd,"Conta Lua Browser",if acc.is_some(){"Você está conectado. Sincronize favoritos, pastas e configurações."}else{"Importe do Chrome primeiro, depois crie sua conta para sincronizar tudo."});
    let fields=[("Nome da pessoa",AC_NAME,acc.as_ref().map(|a|a.name.clone()).unwrap_or_default(),false),("E-mail",AC_EMAIL,acc.as_ref().map(|a|a.email.clone()).unwrap_or_default(),false),("Senha forte: mínimo 8, número, minúscula, maiúscula e símbolo",AC_PASS,String::new(),true),("Código recebido por e-mail",AC_CODE,String::new(),false)];
-   let mut y=96;
-   for (label,id,val,pass) in fields{mk_static(hwnd,label,rr(28,y,540,22));let style=if pass{ES_PASSWORD as u32}else{0};let wv=wide(&val);if let Ok(e)=CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0),w!("EDIT"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|ES_AUTOHSCROLL as u32|style),28,y+26,540,38,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){let _=SendMessageW(e,WM_SETFONT,Some(WPARAM(make_font(13).0 as usize)),Some(LPARAM(1)));}y+=82;}
-   let _=mk_check_at(hwnd,"Sincronizar histórico também (só com sua permissão)",AC_HIST,28,y,acc.as_ref().map(|a|a.sync_history).unwrap_or(false));
-   mk_button(hwnd,"Criar conta",70,rr(28,y+42,170,46));
-   mk_button(hwnd,"Entrar",71,rr(212,y+42,150,46));
-   mk_button(hwnd,"Confirmar código",72,rr(376,y+42,192,46));
-   mk_button(hwnd,"Importar do Chrome",73,rr(28,y+102,210,46));
-   mk_button(hwnd,"Sincronizar agora",74,rr(252,y+102,200,46));
-   mk_button(hwnd,"Sair da conta",75,rr(466,y+102,102,46));
-   mk_static(hwnd,"Senhas de sites ficam só neste PC, protegidas pelo Windows. Depois de sincronizar, oferecemos Lua como navegador padrão pela tela do Windows, sem forçar.",rr(28,y+164,540,44));
+   let mut y=92;
+   for (label,id,val,pass) in fields{mk_static(hwnd,label,rr(32,y,576,22));let style=if pass{ES_PASSWORD as u32}else{0};let wv=wide(&val);if let Ok(e)=CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0),w!("EDIT"),PCWSTR(wv.as_ptr()),WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|ES_AUTOHSCROLL as u32|style),32,y+26,576,42,Some(hwnd),Some(HMENU(id as usize as *mut core::ffi::c_void)),None,None){let _=SendMessageW(e,WM_SETFONT,Some(WPARAM(make_font(13).0 as usize)),Some(LPARAM(1)));}y+=86;}
+   let _=mk_check_at(hwnd,"Sincronizar histórico também (só com sua permissão)",AC_HIST,32,y,acc.as_ref().map(|a|a.sync_history).unwrap_or(false));
+   mk_button(hwnd,"Criar conta",70,rr(32,y+44,184,48));
+   mk_button(hwnd,"Entrar",71,rr(228,y+44,184,48));
+   mk_button(hwnd,"Confirmar código",72,rr(424,y+44,184,48));
+   mk_button(hwnd,"Importar do Chrome",73,rr(32,y+104,184,48));
+   mk_button(hwnd,"Sincronizar agora",74,rr(228,y+104,184,48));
+   mk_button(hwnd,"Sair da conta",75,rr(424,y+104,184,48));
+   mk_static(hwnd,"Senhas de sites ficam só neste PC, protegidas pelo Windows. Depois de sincronizar, oferecemos o Lua como navegador padrão pela tela do Windows, sem forçar.",rr(32,y+170,576,44));
    LRESULT(0)}
   WM_COMMAND=>{
    let id=(wp.0&0xFFFF)as i32;let name=edit_text(hwnd,AC_NAME);let email=edit_text(hwnd,AC_EMAIL).to_lowercase();let pass=edit_text(hwnd,AC_PASS);let code=edit_text(hwnd,AC_CODE);let hist=check_val(hwnd,AC_HIST);
@@ -2747,61 +2877,81 @@ fn open_settings_window(owner: HWND) {
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            { let (x,y)=centered_rect(owner,560,800); x }, { let (_,y)=centered_rect(owner,560,800); y }, 560, 800,
+            { let (x,y)=centered_rect(owner,680,860); x }, { let (_,y)=centered_rect(owner,680,860); y }, 680, 860,
             Some(owner), None, Some(hinst), None,
         ) { Ok(h) => h, Err(_) => { return; } };
 
         let s = store::load_settings();
-        let mut y = 14;
-        let fields: [(&str, i32, String); 6] = [
+        mk_title(hwnd, "Configurações", "Ajustes do Lua Browser neste PC.");
+        let mut y = 88;
+        let fields: [(&str, i32, String); 3] = [
             ("Página inicial", ID_HOME, s.home.clone()),
             ("Mecanismo de pesquisa (use {q})", ID_SEARCH, s.search_engine.clone()),
             ("Pasta de downloads (vazio = padrão)", ID_DLFDIR, s.downloads_dir.clone()),
-            ("Zoom padrão (%)", ID_ZOOMDEF, format!("{}", (s.zoom_default * 100.0).round() as i32)),
-            ("Idioma (pt-BR, en, es)", ID_LANGUAGE, s.language.clone()),
-            ("Tamanho da fonte da interface (%)", ID_FONTSCALE, format!("{}", (s.font_scale*100.0).round() as i32)),
         ];
         for (label, id, val) in &fields {
-            mk_static(hwnd, label, rr(20, y, 300, 18));
-            let e = mk_edit(hwnd, val, *id, rr(20, y + 20, 460, 26));
-            let _ = SendMessageW(e, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
-            y += 54;
+            mk_static(hwnd, label, rr(28, y, 624, 20));
+            let e = mk_edit(hwnd, val, *id, rr(28, y + 24, 624, 40));
+            let _ = SendMessageW(e, WM_SETFONT, Some(WPARAM(make_font(13).0 as usize)), Some(LPARAM(1)));
+            y += 78;
         }
-
-        mk_static(hwnd, "Aparência", rr(20, y, 200, 18));
-        y += 24;
-        for (id, label, on) in [(ID_TH0, "Tema: seguir o Windows", s.theme == 0), (ID_TH1, "Tema: claro", s.theme == 1), (ID_TH2, "Tema: escuro", s.theme == 2)] {
+        let small: [(&str, i32, String); 3] = [
+            ("Zoom padrão (%)", ID_ZOOMDEF, format!("{}", (s.zoom_default * 100.0).round() as i32)),
+            ("Idioma (pt-BR, en, es)", ID_LANGUAGE, s.language.clone()),
+            ("Fonte da interface (%)", ID_FONTSCALE, format!("{}", (s.font_scale*100.0).round() as i32)),
+        ];
+        for (i, (label, id, val)) in small.iter().enumerate() {
+            let x = 28 + i as i32 * 214;
+            mk_static(hwnd, label, rr(x, y, 196, 20));
+            let e = mk_edit(hwnd, val, *id, rr(x, y + 24, 196, 40));
+            let _ = SendMessageW(e, WM_SETFONT, Some(WPARAM(make_font(13).0 as usize)), Some(LPARAM(1)));
+        }
+        y += 84;
+        mk_static(hwnd, "Aparência", rr(28, y, 300, 22));
+        y += 28;
+        for (i, (id, label, on)) in [(ID_TH0, "Seguir o Windows", s.theme == 0), (ID_TH1, "Claro", s.theme == 1), (ID_TH2, "Escuro", s.theme == 2)].iter().enumerate() {
             let wvl = wide(label);
             if let Ok(cb) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("BUTTON"), PCWSTR(wvl.as_ptr()),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTORADIOBUTTON as u32 | WS_GROUP.0), 20, y, 320, 24,
-                Some(hwnd), Some(HMENU(id as usize as *mut core::ffi::c_void)), None, None) {
-                let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM((if on { BST_CHECKED.0 } else { BST_UNCHECKED.0 }) as usize)), None);
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTORADIOBUTTON as u32 | WS_GROUP.0), 28 + i as i32 * 214, y, 196, 28,
+                Some(hwnd), Some(HMENU(*id as usize as *mut core::ffi::c_void)), None, None) {
+                let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM((if *on { BST_CHECKED.0 } else { BST_UNCHECKED.0 }) as usize)), None);
+                let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
             }
-            y += 28;
         }
-        y += 8;
-
-        y = mk_check(hwnd, "Restaurar abas ao abrir", ID_RESTORE, y, s.restore_session);
-        y = mk_check(hwnd, "Não rastrear (privacidade)", ID_DNT, y, s.do_not_track);
-        y = mk_check(hwnd, "Bloquear pop-ups", ID_POPUPS, y, s.block_popups);
-        y = mk_check(hwnd, "Mostrar barra de favoritos", ID_FAVBAR, y, s.show_favbar);
-        y = mk_check(hwnd, "Bloqueio de anúncios e rastreadores", ID_ADBLOCK, y, s.adblock);
-        y = mk_check(hwnd, "Alto contraste (acessibilidade)", ID_CONTRAST, y, s.high_contrast);
-        y = mk_check(hwnd, "Oferecer salvar senhas neste PC", ID_PASSWORDS_OFFER, y, s.offer_passwords);
-        y += 14;
-
-        mk_button(hwnd, "Salvar", ID_SAVE, rr(20, y, 130, 42));
-        mk_button(hwnd, "Cancelar", ID_CANCEL, rr(162, y, 130, 42));
-        mk_button(hwnd, "Limpar cookies e cache", ID_CLEARDATA, rr(304, y, 220, 42));
-        mk_button(hwnd, "Apagar todos os dados", ID_CLEAR, rr(304, y + 52, 220, 42));
-        mk_static(hwnd, "Apagar todos os dados remove histórico, favoritos, downloads e dados dos sites.", rr(20, y + 48, 460, 34));
-        let def_label = if is_default_browser() { "Lua Browser já é o navegador padrão" } else { "Tornar navegador padrão…" };
-        mk_button(hwnd, def_label, ID_DEFAULT_BROWSER, rr(20, y + 92, 260, 36));
-        mk_static(hwnd, "Abre a tela oficial do Windows para você confirmar. Nada é forçado.", rr(20, y + 134, 460, 20));
-        mk_button(hwnd, "Importar de outro navegador", ID_IMPORT_CHROME, rr(20, y + 162, 220, 36));
-        mk_button(hwnd, "Importar favoritos HTML", ID_IMPORT_HTML, rr(255, y + 162, 205, 36));
+        y += 44;
+        let checks: [(&str, i32, bool); 7] = [
+            ("Restaurar abas ao abrir", ID_RESTORE, s.restore_session),
+            ("Não rastrear (privacidade)", ID_DNT, s.do_not_track),
+            ("Bloquear pop-ups", ID_POPUPS, s.block_popups),
+            ("Mostrar barra de favoritos", ID_FAVBAR, s.show_favbar),
+            ("Bloqueio de anúncios e rastreadores", ID_ADBLOCK, s.adblock),
+            ("Alto contraste (acessibilidade)", ID_CONTRAST, s.high_contrast),
+            ("Oferecer salvar senhas neste PC", ID_PASSWORDS_OFFER, s.offer_passwords),
+        ];
+        for (i, (label, id, val)) in checks.iter().enumerate() {
+            let x = 28 + (i % 2) as i32 * 322;
+            let yy = y + (i / 2) as i32 * 36;
+            let wvl = wide(label);
+            if let Ok(cb) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("BUTTON"), PCWSTR(wvl.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTOCHECKBOX as u32), x, yy, 310, 28,
+                Some(hwnd), Some(HMENU(*id as usize as *mut core::ffi::c_void)), None, None) {
+                let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM((if *val { BST_CHECKED.0 } else { BST_UNCHECKED.0 }) as usize)), None);
+                let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
+            }
+        }
+        y += 4 * 36 + 18;
+        mk_button(hwnd, "Salvar", ID_SAVE, rr(28, y, 200, 48));
+        mk_button(hwnd, "Cancelar", ID_CANCEL, rr(240, y, 200, 48));
+        mk_button(hwnd, "Limpar cookies e cache", ID_CLEARDATA, rr(452, y, 200, 48));
+        y += 62;
+        let def_label = if is_default_browser() { "Já é o navegador padrão" } else { "Tornar navegador padrão…" };
+        mk_button(hwnd, def_label, ID_DEFAULT_BROWSER, rr(28, y, 200, 48));
+        mk_button(hwnd, "Importar de outro navegador", ID_IMPORT_CHROME, rr(240, y, 200, 48));
+        mk_button(hwnd, "Importar favoritos HTML", ID_IMPORT_HTML, rr(452, y, 200, 48));
+        y += 62;
+        mk_button(hwnd, "Apagar todos os dados", ID_CLEAR, rr(452, y, 200, 48));
+        mk_static(hwnd, "Apagar todos os dados remove histórico, favoritos, downloads e dados dos sites. Tornar padrão abre a tela oficial do Windows, sem forçar.", rr(28, y, 400, 48));
         dark_title(hwnd);
-        mk_static(hwnd, "Importa com sua permissão, mantendo ordem e pastas na barra de favoritos. Sem sincronização com conta Google.", rr(20, y + 204, 460, 34));
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
@@ -2834,7 +2984,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     if let Ok(f)=edit_text(hwnd,ID_FONTSCALE).parse::<f64>(){s.font_scale=(f/100.0).clamp(0.8,1.6);}
                     s.theme = if check_val(hwnd, ID_TH2) { 2 } else if check_val(hwnd, ID_TH1) { 1 } else { 0 };
                     store::save_settings(&s);
-                    let owner = GetAncestor(hwnd, GA_PARENT);
+                    let owner = owner_window(hwnd);
                     if let Some(b) = browser_ptr(owner) {
                         (*b).settings = s.clone();
                         // aplica zoom padrao nas abas abertas
@@ -2849,10 +2999,10 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 ID_CANCEL => { let _ = DestroyWindow(hwnd); }
                 ID_DEFAULT_BROWSER => open_default_browser_settings(),
-                ID_IMPORT_CHROME => { import_chrome_ui(hwnd); let owner=GetAncestor(hwnd,GA_PARENT); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
-                ID_IMPORT_HTML => { import_html_ui(hwnd); let owner=GetAncestor(hwnd,GA_PARENT); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
+                ID_IMPORT_CHROME => { import_chrome_ui(hwnd); let owner=owner_window(hwnd); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
+                ID_IMPORT_HTML => { import_html_ui(hwnd); let owner=owner_window(hwnd); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
                 ID_CLEARDATA => {
-                    let owner = GetAncestor(hwnd, GA_PARENT);
+                    let owner = owner_window(hwnd);
                     if let Some(b) = browser_ptr(owner) {
                         clear_data(&mut *b, false);
                     }
@@ -2863,7 +3013,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         w!("Apagar TODO o histórico, favoritos, downloads e dados de navegação?"),
                         w!("Apagar dados"), MB_YESNO | MB_ICONWARNING).0;
                     if r == IDYES.0 as i32 {
-                        let owner = GetAncestor(hwnd, GA_PARENT);
+                        let owner = owner_window(hwnd);
                         if let Some(b) = browser_ptr(owner) {
                             clear_data(&mut *b, true);
                             (*b).favs.clear();
@@ -2903,7 +3053,7 @@ fn ext_aux(hwnd: HWND) -> Option<*mut ExtAux> {
 
 fn refresh_extensions(hwnd: HWND) {
     unsafe {
-        let owner = GetAncestor(hwnd, GA_PARENT);
+        let owner = owner_window(hwnd);
         let Some(b) = browser_ptr(owner) else { return };
         let exts = tab::list_extensions(&*b);
         let lb = GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default();
@@ -2966,7 +3116,7 @@ fn open_extensions_window(owner: HWND) {
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            { let (x,_)=centered_rect(owner,640,520); x }, { let (_,y)=centered_rect(owner,640,520); y }, 640, 520,
+            { let (x,_)=centered_rect(owner,680,560); x }, { let (_,y)=centered_rect(owner,680,560); y }, 680, 560,
             Some(owner), None, Some(hinst), None,
         ) { Ok(h) => h, Err(_) => return };
         dark_title(hwnd);
@@ -2980,23 +3130,24 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_CREATE => {
             let aux = Box::into_raw(Box::new(ExtAux { ids: Vec::new(), enabled: Vec::new() }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
-            mk_static(hwnd, "Extensões Chromium descompactadas (pasta com manifest.json). A Chrome Web Store não instala direto neste motor e o popup da extensão não aparece — limite do WebView2. Só instale extensão de fonte confiável: ela pode ler as páginas que você abre.", rr(20, 14, 584, 56));
+            mk_title(hwnd, "Extensões", "Pasta descompactada com manifest.json. Só instale de fonte confiável.");
+            mk_static(hwnd, "A Chrome Web Store não instala direto neste motor e o popup da extensão não aparece — limite do WebView2. Extensão pode ler as páginas que você abre.", rr(24, 76, 632, 36));
             let lb = match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("LISTBOX"), PCWSTR::null(),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32),
-                20, 82, 584, 310, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32 | LBS_OWNERDRAWFIXED as u32 | LBS_HASSTRINGS as u32),
+                24, 122, 632, 320, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
-            let _ = SendMessageW(lb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
-            mk_button(hwnd, "Instalar de pasta…", 40, rr(20, 410, 190, 44));
-            mk_button(hwnd, "Ativar/Desativar", 41, rr(222, 410, 180, 44));
-            mk_button(hwnd, "Remover", 42, rr(414, 410, 120, 44));
-            mk_button(hwnd, "Fechar", 43, rr(546, 410, 58, 44));
+            let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(52)));
+            mk_button(hwnd, "Instalar de pasta…", 40, rr(24, 458, 152, 48));
+            mk_button(hwnd, "Ativar/Desativar", 41, rr(188, 458, 152, 48));
+            mk_button(hwnd, "Remover", 42, rr(352, 458, 152, 48));
+            mk_button(hwnd, "Fechar", 43, rr(516, 458, 140, 48));
             refresh_extensions(hwnd);
             LRESULT(0)
         }
         WM_COMMAND => {
             let id = (wp.0 & 0xFFFF) as i32;
-            let owner = GetAncestor(hwnd, GA_PARENT);
+            let owner = owner_window(hwnd);
             match id {
                 40 => {
                     if let Some(folder) = pick_folder(hwnd) {
@@ -3051,7 +3202,8 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             LRESULT(0)
         }
-        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); draw_pill_button(di, di.CtlID == 40u32); LRESULT(1) }
+        WM_MEASUREITEM => { let mi = lp.0 as *mut MEASUREITEMSTRUCT; if (*mi).CtlID == ID_LIST as u32 { (*mi).itemHeight = 52; } LRESULT(0) }
+        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); if di.CtlType == ODT_LISTBOX { draw_list_item(di); } else { draw_pill_button(di, di.CtlID == 40u32); } LRESULT(1) }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             themed_child(msg, wp, true).unwrap_or(LRESULT(0))
