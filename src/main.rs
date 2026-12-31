@@ -2439,7 +2439,7 @@ fn import_selected_browser(hwnd:HWND){unsafe{
     if sel<0 || sel as usize>=(*aux).sources.len(){
         let _=MessageBoxW(Some(hwnd),w!("Escolha um navegador da lista para importar."),w!("Importar"),MB_ICONINFORMATION|MB_OK);return;
     }
-    let src=(*aux).sources[sel as usize].clone();
+    let src=(&(*aux).sources)[sel as usize].clone();
     let opt=store::ImportOptions{favorites:check_val(hwnd,20),history:check_val(hwnd,21),search_engine:check_val(hwnd,22)};
     if !opt.favorites && !opt.history && !opt.search_engine{
         let _=MessageBoxW(Some(hwnd),w!("Marque pelo menos uma opção para importar."),w!("Importar"),MB_ICONINFORMATION|MB_OK);return;
@@ -2463,7 +2463,7 @@ fn import_browser_ui(owner:HWND){
 }
 fn import_chrome_ui(hwnd:HWND){
     // compatibilidade: botoes antigos agora abrem a escolha completa
-    let owner=GetAncestor(hwnd,GA_PARENT);
+    let owner=unsafe{GetAncestor(hwnd,GA_PARENT)};
     import_browser_ui(if owner.is_invalid(){hwnd}else{owner});
 }
 fn pick_file(owner:HWND)->Option<std::path::PathBuf>{

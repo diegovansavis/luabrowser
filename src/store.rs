@@ -523,7 +523,6 @@ pub struct SavedPassword{pub origin:String,pub username:String,pub secret_b64:St
 pub fn load_passwords()->Vec<SavedPassword>{read_json("passwords.json")}
 pub fn save_password_entry(origin:&str,username:&str,secret_b64:&str){let mut v=load_passwords();v.retain(|p|!(p.origin==origin&&p.username==username));v.push(SavedPassword{origin:origin.into(),username:username.into(),secret_b64:secret_b64.into()});write_json("passwords.json",&v);}
 pub fn remove_password(origin:&str,username:&str){let mut v=load_passwords();v.retain(|p|!(p.origin==origin&&p.username==username));write_json("passwords.json",&v);}
-#[cfg(test)]
 
 // ---------------------------------------------------------------- sessoes
 // Abas abertas na ultima saida (restore_session).
