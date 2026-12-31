@@ -45,6 +45,7 @@ pub const WM_VZ_UPDATE: u32 = WM_APP + 10;
 pub const WM_VZ_UPDATE_AVAILABLE: u32 = WM_APP + 11;
 pub const WM_VZ_UPDATE_PROGRESS: u32 = WM_APP + 12;
 pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
+pub const WM_VZ_FAVCTX: u32 = WM_APP + 14;
 
 const TAB_H: i32 = 46;
 const TOOL_H: i32 = 58;
@@ -343,7 +344,9 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
         let mut fx = 10;
         for (ei, (i, label, is_folder)) in entries.iter().enumerate() {
             let tw = text_w_pub(label.as_str(), 12) + 40;
-            let reserve = if ei + 1 < entries.len() { 44 } else { 10 };
+            // havendo mais favoritos depois, o espaco da flechinha (>>)
+            // fica reservado SEMPRE: favorito nenhum invade o lugar dela
+            let reserve = if ei + 1 < entries.len() { 50 } else { 10 };
             let fw = tw.clamp(76, 190).min(w - fx - reserve);
             if fw < 56 {
                 l.fav_overflow_from = Some(*i);
@@ -351,7 +354,7 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
             }
             l.favs.push((rr(fx, y + 5, fw, FAV_H - 10), *i, label.clone(), *is_folder));
             fx += fw + 6;
-            if fx > w - 54 && ei + 1 < entries.len() {
+            if ei + 1 < entries.len() && fx > w - 50 - 56 {
                 l.fav_overflow_from = Some(entries[ei + 1].0);
                 break;
             }
@@ -1000,7 +1003,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             icon(hdc, B_NEWTAB, cx, cy, 18, pal.text);
         }
         // icones da toolbar
-        for (code, enabled) in [(B_BACK, can_back), (B_FWD, can_fwd), (B_RELOAD, true), (B_HOME, true), (B_EXT, true), (B_PROFILE, true), (B_DL, true), (B_MENU, true), (B_FAVOVER, true)] {
+        for (code, enabled) in [(B_BACK, can_back), (B_FWD, can_fwd), (B_RELOAD, true), (B_HOME, true), (B_EXT, true), (B_PROFILE, true), (B_DL, true), (B_MENU, true)] {
             if let Some((r, _)) = l.btns.iter().find(|(_, c)| *c == code) {
                 let cx = (r.left + r.right) / 2;
                 let cy = (r.top + r.bottom) / 2;
@@ -1117,6 +1120,16 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 }
             }
             let _ = DeleteObject(font_f.into());
+        }
+        // flechinha da continuacao: desenhada DEPOIS da faixa de favoritos
+        // (antes a faixa apagava a flecha e ela sumia da tela)
+        if let Some((r, _)) = l.btns.iter().find(|(_, c)| *c == B_FAVOVER) {
+            if hov == B_FAVOVER as i32 || fav_overflow_open() {
+                let hb = CreateSolidBrush(pal.hover);
+                round_fill(hdc, *r, 14, hb);
+                let _ = DeleteObject(hb.into());
+            }
+            icon(hdc, 51, (r.left + r.right) / 2, (r.top + r.bottom) / 2, 19, pal.text);
         }
 
         // linha divisoria sutil sob o chrome
@@ -1873,6 +1886,33 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        WM_RBUTTONDOWN => {
+            // botao direito num favorito da continuacao/pasta: abre o
+            // menu de opcoes dele (abrir, editar, copiar, remover)
+            let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            if let Some(m) = menu_model(hwnd) {
+                let mut y = MENU_PAD;
+                let mut found: Option<i32> = None;
+                for it in (*m).items.iter() {
+                    let h = if it.sep { 13 } else { ROW_H };
+                    if !it.sep && pt.y >= y && pt.y < y + ROW_H && (100..200).contains(&it.action) {
+                        found = Some(it.action - 100);
+                    }
+                    y += h;
+                }
+                if let Some(idx) = found {
+                    let target = HWND((*m).target as *mut core::ffi::c_void);
+                    let mut scr = pt;
+                    let _ = ClientToScreen(hwnd, &mut scr);
+                    let _ = DestroyWindow(hwnd);
+                    if !target.is_invalid() {
+                        let packed = (((scr.y as u16 as u32) << 16) | (scr.x as u16 as u32)) as isize;
+                        let _ = PostMessageW(Some(target), WM_VZ_FAVCTX, WPARAM(idx as usize), LPARAM(packed));
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             if let Some(m) = menu_model(hwnd) {
                 let items = &(*m).items;
@@ -2048,6 +2088,69 @@ fn show_favorites_overflow(hwnd: HWND, b: &mut Browser) {
     show_menu_items_kind(hwnd, items, anchor, 1);
 }
 
+
+// ---- menu do botao direito num favorito (barra, continuacao, gerenciador)
+// acoes: 1000+i abrir nova aba, 2000+i editar, 3000+i remover,
+// 4000+i copiar link, 6000+i abrir aqui. i = indice em b.favs.
+fn show_fav_context(hwnd: HWND, b: &Browser, idx: usize, anchor: RECT) {
+    let Some(f) = b.favs.get(idx) else { return };
+    let i = idx as i32;
+    let items = vec![
+        mi_fav(6000 + i, &f.title, &f.url),
+        mi_sep(),
+        mi(1000 + i, "Abrir em nova aba", "", B_NEWTAB),
+        mi(2000 + i, "Editar nome/pasta", "", 36),
+        mi(4000 + i, "Copiar link", "", 45),
+        mi_sep(),
+        mi_danger(3000 + i, "Remover favorito", 47),
+    ];
+    show_menu_items_kind(hwnd, items, anchor, 7);
+}
+
+fn copy_text_clipboard(hwnd: HWND, text: &str) {
+    unsafe {
+        use windows::Win32::System::DataExchange::{OpenClipboard, CloseClipboard, EmptyClipboard, SetClipboardData};
+        use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+        if OpenClipboard(Some(hwnd)).is_ok() {
+            let _ = EmptyClipboard();
+            let wv = wide(text);
+            if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, wv.len() * 2) {
+                let ptr = GlobalLock(h) as *mut u16;
+                std::ptr::copy_nonoverlapping(wv.as_ptr(), ptr, wv.len());
+                let _ = GlobalUnlock(h);
+                let _ = SetClipboardData(13, Some(HANDLE(h.0)));
+            }
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// Remove SO o favorito do indice (o Google adicionado sai sem apagar
+/// os outros, mesmo se houver outro com o mesmo link em outra pasta).
+fn remove_favorite_at(b: &mut Browser, idx: usize) {
+    if idx >= b.favs.len() { return; }
+    let mut favs = b.favs.clone();
+    favs.remove(idx);
+    store::save_favorites(&favs);
+    b.favs = favs;
+    refresh_chrome(b);
+}
+
+fn edit_favorite_at(hwnd: HWND, b: &mut Browser, idx: usize) {
+    let Some(f) = b.favs.get(idx).cloned() else { return };
+    unsafe {
+        let msg = wide(&format!("Mover '{}' para a pasta 'Importados do Chrome'?\n\nSim = pasta Importados do Chrome\nNao = sem pasta, direto na barra", f.title));
+        let r = MessageBoxW(Some(hwnd), PCWSTR(msg.as_ptr()), w!("Editar favorito"), MB_YESNO | MB_ICONQUESTION).0;
+        let mut favs = b.favs.clone();
+        if let Some(e) = favs.get_mut(idx) {
+            e.folder = if r == IDYES.0 as i32 { "Importados do Chrome".into() } else { String::new() };
+        }
+        store::save_favorites(&favs);
+        b.favs = favs;
+        refresh_chrome(b);
+    }
+}
+
 fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
     match cmd {
         1 => b.open_tab("", false),
@@ -2092,6 +2195,17 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
             clear_data(b, true);
         }
         30 => unsafe { let _ = DestroyWindow(hwnd); },
+        c if (1000..7000).contains(&c) => {
+            let idx = (c % 1000) as usize;
+            match c / 1000 {
+                6 => { if let Some(f) = b.favs.get(idx).cloned() { b.open_tab(&f.url, false); } }
+                1 => { if let Some(f) = b.favs.get(idx).cloned() { b.open_tab(&f.url, false); } }
+                2 => edit_favorite_at(hwnd, b, idx),
+                3 => remove_favorite_at(b, idx),
+                4 => { if let Some(f) = b.favs.get(idx).cloned() { copy_text_clipboard(hwnd, &f.url); } }
+                _ => {}
+            }
+        }
         c if (100..200).contains(&c) => {
             let favs = b.favs.clone();
             if let Some(f) = favs.get((c - 100) as usize) {
@@ -2637,7 +2751,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             if let Some(aux) = list_aux(hwnd) {
                                 let target = (&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
                                 let mut favs = store::load_favorites();
-                                favs.retain(|f| f.url != target);
+                                if let Some(pos) = favs.iter().position(|f| f.url == target) { favs.remove(pos); }
                                 store::save_favorites(&favs);
                                 let owner = owner_window(hwnd);
                                 if let Some(b) = browser_ptr(owner) {
@@ -2694,6 +2808,32 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 12 => { let _ = DestroyWindow(hwnd); }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_CONTEXTMENU => {
+            // botao direito no gerenciador de favoritos: mesmo menu de
+            // opcoes da barra (abrir, editar, copiar, remover)
+            let Some(aux) = list_aux(hwnd) else { return LRESULT(0) };
+            if (*aux).kind != 3 { return LRESULT(0); }
+            let lb = GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default();
+            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let mut cpt = pt;
+            let _ = ScreenToClient(lb, &mut cpt);
+            let packed = (((cpt.y as u16 as u32) << 16) | (cpt.x as u16 as u32)) as isize;
+            let hit = SendMessageW(lb, LB_ITEMFROMPOINT, Some(WPARAM(0)), Some(LPARAM(packed))).0;
+            let sel = if (hit >> 16) == 0 { (hit & 0xFFFF) as i32 } else { -1 };
+            if sel >= 0 {
+                let _ = SendMessageW(lb, LB_SETCURSEL, Some(WPARAM(sel as usize)), None);
+                let target = (&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
+                let owner = owner_window(hwnd);
+                if let Some(b) = browser_ptr(owner) {
+                    if let Some(idx) = (*b).favs.iter().position(|f| f.url == target) {
+                        let mut apt = pt;
+                        let _ = ScreenToClient(owner, &mut apt);
+                        show_fav_context(owner, &*b, idx, rr(apt.x, apt.y, 1, 1));
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -4401,6 +4541,37 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let cmd = wp.0 as i32;
             if let Some(p) = browser_ptr(hwnd) {
                 handle_menu_cmd(hwnd, &mut *p, cmd);
+            }
+            LRESULT(0)
+        }
+        WM_VZ_FAVCTX => {
+            // botao direito vindo da continuacao/pasta: menu do favorito
+            let idx = wp.0;
+            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            if let Some(p) = browser_ptr(hwnd) {
+                show_fav_context(hwnd, &*p, idx, rr(pt.x, pt.y, 1, 1));
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            // botao direito num favorito da barra: opcoes dele
+            let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            if let Some(p) = browser_ptr(hwnd) {
+                let l = compute_layout(hwnd, &*p);
+                for (r, i, label, is_folder) in &l.favs {
+                    if in_rect(pt, *r) {
+                        if *is_folder {
+                            // pasta: opcoes do primeiro item nao servem;
+                            // abre o gerenciador filtrado pela pasta
+                            let _ = label;
+                            open_list_window(hwnd, 3);
+                        } else {
+                            show_fav_context(hwnd, &*p, *i, *r);
+                        }
+                        break;
+                    }
+                }
             }
             LRESULT(0)
         }

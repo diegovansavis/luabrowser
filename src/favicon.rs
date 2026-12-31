@@ -122,7 +122,7 @@ fn disk_path(key: &str) -> std::path::PathBuf {
     // nome seguro por hash simples da origem (sem URL no nome do arquivo)
     let mut h: u64 = 1469598103934665603;
     for b in key.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-    crate::store::data_dir().join("favicons").join(format!("{h:016x}-v2.img"))
+    crate::store::data_dir().join("favicons").join(format!("{h:016x}-v3.img"))
 }
 fn load_disk(key: &str) -> Option<Vec<u8>> {
     let bytes = std::fs::read(disk_path(key)).ok()?;
@@ -155,9 +155,17 @@ pub fn prefetch(url: &str, hwnd: HWND) {
             && (b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0, 0, 1, 0]) || b.starts_with(&[0xFF, 0xD8]) || b.starts_with(b"GIF"));
         // caminhos padrao, do maior/melhor para o classico
         let mut got = None;
-        for path in ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.png", "/favicon.ico"] {
+        for path in ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/apple-touch-icon-180x180.png", "/favicon.png", "/favicon-32x32.png", "/favicon-16x16.png", "/favicon.ico", "/assets/favicon.ico", "/static/favicon.ico", "/images/favicon.ico", "/img/favicon.ico"] {
             got = crate::update::http_get(&format!("{key}{path}"), 1 << 20).ok().filter(&valid);
             if got.is_some() { break; }
+        }
+        // variante com www. (host_of tira o www; alguns sites so servem la)
+        if got.is_none() {
+            let www_key = key.replacen("://", "://www.", 1);
+            for path in ["/favicon.ico", "/favicon.png", "/apple-touch-icon.png"] {
+                got = crate::update::http_get(&format!("{www_key}{path}"), 1 << 20).ok().filter(&valid);
+                if got.is_some() { break; }
+            }
         }
         // ainda nada: le a pagina inicial e procura <link rel="icon">
         if got.is_none() {
@@ -184,25 +192,40 @@ pub fn prefetch(url: &str, hwnd: HWND) {
     });
 }
 
-/// href do primeiro <link rel="...icon..."> da pagina, se houver.
+/// href do melhor <link rel="...icon..."> da pagina: prefere o maior
+/// `sizes` declarado; ignora svg/mask-icon (nao desenha no GDI).
 fn icon_href(html: &str) -> Option<String> {
     let low = html.to_lowercase();
     let mut from = 0;
+    let mut best: Option<(i32, String)> = None;
     while let Some(i) = low[from..].find("<link") {
         let start = from + i;
         let end = low[start..].find('>').map(|e| start + e).unwrap_or(low.len());
         let tag = &low[start..end];
-        if tag.contains("icon") {
+        if tag.contains("icon") && !tag.contains("mask-icon") {
             if let Some(h) = tag.find("href") {
-                if !html.is_char_boundary(start + h + 4) || !html.is_char_boundary(end) { from = end; continue; }
-                let rest = &html[start + h + 4..end];
-                let rest = rest.trim_start_matches(|c| c == ' ' || c == '=');
-                let q = rest.chars().next()?;
-                if q == '"' || q == '\'' {
-                    if let Some(e) = rest[1..].find(q) {
-                        let href = &rest[1..1 + e];
-                        if !href.is_empty() && !href.starts_with("data:") && !href.ends_with(".svg") {
-                            return Some(href.to_string());
+                if html.is_char_boundary(start + h + 4) && html.is_char_boundary(end) {
+                    let rest = &html[start + h + 4..end];
+                    let rest = rest.trim_start_matches(|c| c == ' ' || c == '=');
+                    if let Some(q) = rest.chars().next() {
+                        if q == '"' || q == '\'' {
+                            if let Some(e) = rest[1..].find(q) {
+                                let href = &rest[1..1 + e];
+                                let hl = href.to_lowercase();
+                                if !href.is_empty() && !href.starts_with("data:") && !hl.ends_with(".svg") {
+                                    // tamanho declarado: sizes="180x180"
+                                    let mut score = 16;
+                                    if let Some(sp) = tag.find("sizes") {
+                                        let nums: Vec<i32> = tag[sp..].split(|c: char| !c.is_ascii_digit())
+                                            .filter_map(|x| x.parse::<i32>().ok()).collect();
+                                        if let Some(m) = nums.iter().max() { score = *m; }
+                                    }
+                                    if tag.contains("apple-touch-icon") { score = score.max(180); }
+                                    if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                                        best = Some((score, href.to_string()));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -210,7 +233,7 @@ fn icon_href(html: &str) -> Option<String> {
         }
         from = end;
     }
-    None
+    best.map(|(_, h)| h)
 }
 
 pub fn png_for(url: &str) -> Option<Vec<u8>> {
