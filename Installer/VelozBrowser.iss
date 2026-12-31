@@ -44,7 +44,8 @@ Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDesc
 [Files]
 ; Arquivos baixados e conferidos em PrepareToInstall. O Inno copia um a um
 ; e mostra erro de verdade se a copia falhar, sem concluir pela metade.
-Source: "{tmp}\vz_stage\*"; DestDir: "{app}"; Flags: external recursesubdirs createallsubdirs ignoreversion
+Source: "{tmp}\vz_stage\velozbrowser.exe"; DestDir: "{app}"; Flags: external ignoreversion
+Source: "{tmp}\vz_stage\WebView2Loader.dll"; DestDir: "{app}"; Flags: external ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "Navegador leve e rapido"
