@@ -362,15 +362,22 @@ fn sanitize_diag_path(path:&PathBuf)->String{
         if !v.is_empty() && text.to_lowercase().starts_with(&v.to_lowercase()){text=format!("{}{}",label,&text[v.len()..]);}
     }
     // Mascara qualquer outro usuario: C:\Users\<nome>\... -> C:\Users\<usuario>\...
-    let lower=text.to_lowercase();
-    if let Some(i)=lower.find("\\users\\"){
-        let start=i+7;
-        if let Some(rel)=text[start..].find('\\'){
-            let name=&text[start..start+rel];
-            if !name.is_empty() && name!="Public" && name!="<usuario>"{
-                text=format!("{}<usuario>{}",&text[..start],&text[start+rel..]);
-            }
+    loop{
+        let lower=text.to_lowercase();
+        let mut changed=false;
+        let mut search=0usize;
+        while let Some(rel_i)=lower[search..].find("\\users\\"){
+            let start=search+rel_i+7;
+            if let Some(rel)=text[start..].find('\\'){
+                let name=text[start..start+rel].to_string();
+                if !name.is_empty() && name!="Public" && name!="<usuario>"{
+                    text=format!("{}<usuario>{}",&text[..start],&text[start+rel..]);
+                    changed=true;break;
+                }
+                search=start+rel;
+            }else{break;}
         }
+        if !changed{break;}
     }
     text
 }
