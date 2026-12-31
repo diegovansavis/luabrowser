@@ -332,14 +332,44 @@ fn profile_dirs(base:&PathBuf)->Vec<PathBuf>{
     }
     v
 }
+fn bookmark_files_under(base:&PathBuf,depth:usize,out:&mut Vec<PathBuf>){
+    // Chrome real nem sempre fica em User Data\<perfil>\Bookmarks:
+    // ha perfil aninhado (User Data\User Data), portatil, outro usuario,
+    // ProgramData e Bookmarks.bak quando o principal some/corrompe.
+    if depth>5 || out.len()>200 {return;}
+    for name in ["Bookmarks","Bookmarks.bak"]{
+        let f=base.join(name); if f.is_file() && !out.contains(&f){out.push(f);}
+    }
+    if let Ok(rd)=fs::read_dir(base){
+        let mut dirs:Vec<_>=rd.flatten().map(|e|e.path()).filter(|x|x.is_dir()).collect();dirs.sort();
+        for d in dirs{
+            let n=d.file_name().map(|x|x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if ["cache","code cache","gpucache","shadercache","grshadercache","crashpad","component_crx_cache","extensions_crx_cache","safe browsing","segmentation_platform"].contains(&n.as_str()){continue;}
+            bookmark_files_under(&d,depth+1,out);
+        }
+    }
+}
 fn chromium_source(id:&str,name:&str,base:PathBuf)->Option<ImportSource>{
+    chromium_source_bases(id,name,&[base])
+}
+fn chromium_source_bases(id:&str,name:&str,bases:&[PathBuf])->Option<ImportSource>{
+    let mut files:Vec<PathBuf>=Vec::new();
+    for base in bases{
+        for dir in profile_dirs(base){
+            for n in ["Bookmarks","Bookmarks.bak"]{let f=dir.join(n);if f.is_file()&&!files.contains(&f){files.push(f);}}
+        }
+        bookmark_files_under(base,0,&mut files);
+    }
     let mut best:Option<ImportSource>=None;
-    for dir in profile_dirs(&base){
-        let path=dir.join("Bookmarks"); if !path.is_file(){continue;}
+    for path in files{
         let count=fs::read_to_string(&path).map(|t|parse_chrome_bookmarks(&t).len()).unwrap_or(0);
+        let dir=path.parent().map(|x|x.to_path_buf()).unwrap_or_default();
         let profile=dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
-        let src=ImportSource{id:id.into(),name:name.into(),profile,kind:ImportKind::Chromium,path,profile_dir:dir,favorite_count:count};
-        if best.as_ref().map(|b|count>b.favorite_count).unwrap_or(true){best=Some(src);}
+        let src=ImportSource{id:id.into(),name:name.into(),profile,kind:ImportKind::Chromium,path:path.clone(),profile_dir:dir,favorite_count:count};
+        let better=match &best{None=>true,Some(b)=>{
+            count>b.favorite_count || (count==b.favorite_count && path.file_name().map(|n|n=="Bookmarks").unwrap_or(false) && b.path.file_name().map(|n|n!="Bookmarks").unwrap_or(true))
+        }};
+        if better{best=Some(src);}
     }
     best
 }
@@ -365,22 +395,147 @@ fn ie_favorites(dir:&PathBuf)->Vec<Favorite>{
     }
     let mut out=Vec::new();walk(dir,dir,&mut out);out
 }
+fn join_rel(base:&PathBuf,rel:&[&str])->PathBuf{let mut b=base.clone();for r in rel{b.push(r);}b}
+fn user_roots(local:&PathBuf,roaming:&PathBuf,user:&PathBuf)->(Vec<PathBuf>,Vec<PathBuf>,Vec<PathBuf>){
+    // Todos os usuarios do PC (C:\Users\*), nao so o processo atual:
+    // instalador elevado/outro usuario muda LOCALAPPDATA e escondia o Chrome.
+    let mut locals=vec![local.clone()];let mut roamings=vec![roaming.clone()];let mut users=vec![user.clone()];
+    if let Some(parent)=user.parent(){
+        if let Ok(rd)=fs::read_dir(parent){
+            for e in rd.flatten(){let u=e.path();if !u.is_dir(){continue;}
+                let l=u.join("AppData").join("Local");if l.is_dir()&&!locals.contains(&l){locals.push(l);}
+                let r=u.join("AppData").join("Roaming");if r.is_dir()&&!roamings.contains(&r){roamings.push(r);}
+                if !users.contains(&u){users.push(u);}
+            }
+        }
+        // ProgramData e Public na raiz do disco
+        if let Some(root)=parent.parent(){
+            for cand in [root.join("ProgramData"),root.join("Users").join("Public")]{
+                if cand.is_dir()&&!locals.contains(&cand){locals.push(cand.clone());}
+                if cand.is_dir()&&!users.contains(&cand){users.push(cand);}
+            }
+        }
+    }
+    (locals,roamings,users)
+}
 pub fn detect_import_sources_in(local:&PathBuf,roaming:&PathBuf,user:&PathBuf)->Vec<ImportSource>{
+    detect_import_sources_extra(local,roaming,user,&[])
+}
+pub fn detect_import_sources_extra(local:&PathBuf,roaming:&PathBuf,user:&PathBuf,extra:&[(String,PathBuf)])->Vec<ImportSource>{
+    let (locals,roamings,users)=user_roots(local,roaming,user);
     let mut out=Vec::new();
     for (id,name,rels) in [
-        ("chrome","Google Chrome",vec![vec!["Google","Chrome","User Data"],vec!["Google","Chrome Beta","User Data"],vec!["Google","Chrome SxS","User Data"],vec!["Chromium","User Data"]]),
-        ("edge","Microsoft Edge",vec![vec!["Microsoft","Edge","User Data"],vec!["Microsoft","Edge Beta","User Data"]]),
-        ("brave","Brave",vec![vec!["BraveSoftware","Brave-Browser","User Data"],vec!["BraveSoftware","Brave-Browser-Beta","User Data"]]),
-    ]{let mut best:Option<ImportSource>=None;
-      for rel in rels{let mut base=local.clone();for r in rel{base.push(r);}
-        if let Some(s)=chromium_source(id,name,base){if best.as_ref().map(|b|s.favorite_count>b.favorite_count).unwrap_or(true){best=Some(s);}}}
-      if let Some(s)=best{out.push(s);}}
-    out.extend(firefox_sources(roaming));
-    let fav=user.join("Favorites");
-    if fav.is_dir(){let count=ie_favorites(&fav).len();if count>0{out.push(ImportSource{id:"ie".into(),name:"Internet Explorer (favoritos antigos)".into(),profile:String::new(),kind:ImportKind::InternetExplorer,path:fav.clone(),profile_dir:fav,favorite_count:count});}}
+        ("chrome","Google Chrome",vec![vec!["Google","Chrome","User Data"],vec!["Google","Chrome"],vec!["Google","Chrome Beta","User Data"],vec!["Google","Chrome SxS","User Data"],vec!["Chromium","User Data"],vec!["Chromium"]]),
+        ("edge","Microsoft Edge",vec![vec!["Microsoft","Edge","User Data"],vec!["Microsoft","Edge"],vec!["Microsoft","Edge Beta","User Data"]]),
+        ("brave","Brave",vec![vec!["BraveSoftware","Brave-Browser","User Data"],vec!["BraveSoftware","Brave-Browser"],vec!["BraveSoftware","Brave-Browser-Beta","User Data"]]),
+    ]{
+      let mut bases:Vec<PathBuf>=Vec::new();
+      for root in locals.iter().chain(roamings.iter()){
+        for rel in &rels{let b=join_rel(root,rel);if b.is_dir()&&!bases.contains(&b){bases.push(b);}}
+      }
+      for (eid,b) in extra{if eid==id&&b.is_dir()&&!bases.contains(b){bases.push(b.clone());}}
+      if let Some(s)=chromium_source_bases(id,name,&bases){out.push(s);}
+    }
+    for r in &roamings{out.extend(firefox_sources(r));}
+    out.sort_by_key(|s|std::cmp::Reverse(s.favorite_count));
+    // mantem ordem Chrome/Edge/Brave/Firefox/IE: reordena estavel por id conhecido
+    let rank=|id:&str|match id{"chrome"=>0,"edge"=>1,"brave"=>2,"firefox"=>3,_=>4};
+    out.sort_by_key(|s|rank(&s.id));
+    out.dedup_by(|a,b|a.id==b.id);
+    let mut best_ie:Option<ImportSource>=None;
+    for u in &users{
+        let fav=u.join("Favorites");
+        if fav.is_dir(){let count=ie_favorites(&fav).len();if count>0&&best_ie.as_ref().map(|b|count>b.favorite_count).unwrap_or(true){
+            best_ie=Some(ImportSource{id:"ie".into(),name:"Internet Explorer (favoritos antigos)".into(),profile:String::new(),kind:ImportKind::InternetExplorer,path:fav.clone(),profile_dir:fav,favorite_count:count});}}
+    }
+    if let Some(s)=best_ie{out.push(s);}
     out
 }
-pub fn detect_import_sources()->Vec<ImportSource>{detect_import_sources_in(&env_path("LOCALAPPDATA"),&env_path("APPDATA"),&env_path("USERPROFILE"))}
+#[cfg(windows)]
+fn reg_string(hive:&str,path:&str,name:&str)->String{
+    unsafe{
+        use windows::Win32::System::Registry::*;
+        use windows::core::PCWSTR;
+        let wide=|s:&str|{let mut v:Vec<u16>=s.encode_utf16().collect();v.push(0);v};
+        let path_w=wide(path);let name_w=wide(name);
+        let root=if hive=="HKLM"{HKEY_LOCAL_MACHINE}else{HKEY_CURRENT_USER};
+        let mut buf=[0u16;1024];let mut sz=(buf.len()*2)as u32;
+        let r=RegGetValueW(root,PCWSTR(path_w.as_ptr()),PCWSTR(name_w.as_ptr()),RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ,None,Some(buf.as_mut_ptr()as *mut core::ffi::c_void),Some(&mut sz));
+        if r.is_ok(){let n=(sz as usize/2).saturating_sub(1).min(buf.len());String::from_utf16_lossy(&buf[..n])}else{String::new()}
+    }
+}
+#[cfg(windows)]
+fn extra_browser_bases(user:&PathBuf)->Vec<(String,PathBuf)>{
+    let mut out:Vec<(String,PathBuf)>=Vec::new();
+    let mut push=|id:&str,b:PathBuf,out:&mut Vec<(String,PathBuf)>|{if b.is_dir()&&!out.iter().any(|(i,x)|i==id&&x==&b){out.push((id.into(),b));}};
+    // Registro: App Paths e desinstalacao apontam o exe; portatil guarda
+    // User Data/Data ao lado ou um nivel acima do exe.
+    for (id,exe,keys) in [
+        ("chrome","chrome.exe",vec!["Google Chrome","Google Chrome Beta"]),
+        ("edge","msedge.exe",vec!["Microsoft Edge"]),
+        ("brave","brave.exe",vec!["BraveSoftware Brave-Browser","Brave"]),
+    ]{
+        let mut exes:Vec<PathBuf>=Vec::new();
+        for hive in ["HKCU","HKLM"]{
+            let v=reg_string(hive,&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"),"");
+            if !v.is_empty(){exes.push(PathBuf::from(v.trim_matches('"')));}
+            for k in &keys{
+                for sub in [format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{k}"),format!(r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{k}") ]{
+                    let loc=reg_string(hive,&sub,"InstallLocation");
+                    if !loc.is_empty(){exes.push(PathBuf::from(loc.trim_matches('"')).join(exe));}
+                    let icon=reg_string(hive,&sub,"DisplayIcon");
+                    if !icon.is_empty(){exes.push(PathBuf::from(icon.trim_matches('"').split(',').next().unwrap_or("")));}
+                }
+            }
+        }
+        for e in exes{
+            let mut dir=e.parent().map(|x|x.to_path_buf());
+            for _ in 0..3{
+                if let Some(d)=dir.clone(){
+                    for rel in [vec!["User Data"],vec!["Data"],vec!["Data","profile"],vec!["profile"],vec![]]{push(id,join_rel(&d,&rel),&mut out);}
+                    dir=d.parent().map(|x|x.to_path_buf());
+                }
+            }
+        }
+    }
+    // Atalhos com --user-data-dir= (portatil/atalho personalizado)
+    let mut lnk_dirs=vec![user.join("Desktop"),user.join("AppData/Roaming/Microsoft/Windows/Start Menu/Programs")];
+    if let Some(parent)=user.parent(){lnk_dirs.push(parent.join("Public/Desktop"));lnk_dirs.push(parent.join("Public").join("AppData/Roaming/Microsoft/Windows/Start Menu/Programs"));}
+    fn scan_lnk(dir:&PathBuf,depth:usize,out:&mut Vec<(String,PathBuf)>){
+        if depth>4{return;}
+        if let Ok(rd)=fs::read_dir(dir){for e in rd.flatten(){let p=e.path();
+            if p.is_dir(){scan_lnk(&p,depth+1,out);continue;}
+            if !p.extension().map(|x|x.eq_ignore_ascii_case("lnk")).unwrap_or(false){continue;}
+            let Ok(bytes)=fs::read(&p)else{continue};
+            let u16s:Vec<u16>=bytes.chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect();
+            let text=format!("{} {}",String::from_utf16_lossy(&u16s),String::from_utf8_lossy(&bytes));
+            if let Some(i)=text.to_lowercase().find("--user-data-dir="){
+                let rest=&text[i+16..];let rest=rest.trim_start_matches(['"','\'','=']);
+                let end=rest.find(['"','\n','\r']).unwrap_or(rest.len());
+                let mut val=rest[..end].trim().to_string();
+                if let Some(j)=val.find(" --"){val.truncate(j);}
+                let low=p.file_name().map(|n|n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let id=if low.contains("brave"){"brave"}else if low.contains("edge"){"edge"}else{"chrome"};
+                let b=PathBuf::from(val.trim());
+                if b.is_dir()&&!out.iter().any(|(x,y)|x==id&&y==&b){out.push((id.into(),b));}
+            }
+        }}
+    }
+    for d in &lnk_dirs{scan_lnk(d,0,&mut out);}
+    // Portatil comum nos discos
+    for drive in ["C","D","E","F","G"]{
+        for (id,rel) in [("chrome",vec!["PortableApps","GoogleChromePortable","Data","profile"]),("chrome",vec!["GoogleChromePortable","Data","profile"]),("chrome",vec!["Chrome","User Data"]),("chrome",vec!["Google","Chrome","User Data"]),("brave",vec!["Brave","User Data"]),("edge",vec!["Edge","User Data"])]{
+            push(id,join_rel(&PathBuf::from(format!("{drive}:\\")),&rel),&mut out);
+        }
+    }
+    out
+}
+pub fn detect_import_sources()->Vec<ImportSource>{
+    let local=env_path("LOCALAPPDATA");let roaming=env_path("APPDATA");let user=env_path("USERPROFILE");
+    #[cfg(windows)] let extra=extra_browser_bases(&user);
+    #[cfg(not(windows))] let extra:Vec<(String,PathBuf)>=Vec::new();
+    detect_import_sources_extra(&local,&roaming,&user,&extra)
+}
 pub fn chrome_bookmarks_path()->Option<PathBuf>{detect_import_sources().into_iter().find(|s|s.id=="chrome").map(|s|s.path)}
 
 fn collect_chrome(node:&serde_json::Value,folder:&str,out:&mut Vec<Favorite>){
@@ -481,7 +636,7 @@ pub fn import_from_source(src:&ImportSource,opt:ImportOptions)->Result<ImportRes
     if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);}
     if opt.history{result.history=merge_history(source_history(src));}
     if opt.search_engine{if let Some(t)=source_search_engine(src){let mut s=load_settings();s.search_engine=t;save_settings(&s);result.search_engine=true;}}
-    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=2;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
+    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=3;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
     Ok(result)
 }
 pub fn import_chrome_favorites()->Result<usize,String>{
@@ -534,6 +689,22 @@ mod import_tests{
         fs::write(chrome.join("Local State"),r#"{"profile":{"info_cache":{"Pessoa do Diego":{}}}}"#).unwrap();
         let src=detect_import_sources_in(&root.join("local"),&root.join("roaming"),&root.join("user"));
         assert_eq!(src.len(),1);assert_eq!(src[0].id,"chrome");assert_eq!(src[0].favorite_count,2);
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn chrome_nested_other_user_and_portable(){
+        let root=std::env::temp_dir().join(format!("lua-chrome-nested-{}",now()));
+        // outro usuario, perfil aninhado User Data\User Data\Default
+        let chrome=root.join("Users/Outro/AppData/Local/Google/Chrome/User Data/User Data/Default");
+        fs::create_dir_all(&chrome).unwrap();
+        fs::write(chrome.join("Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a.example"},{"name":"Pasta","type":"folder","children":[{"name":"B","type":"url","url":"https://b.example"}]}]}}}"#).unwrap();
+        let user=root.join("Users/Diego");fs::create_dir_all(user.join("AppData/Local")).unwrap();fs::create_dir_all(user.join("AppData/Roaming")).unwrap();
+        let src=detect_import_sources_in(&user.join("AppData/Local"),&user.join("AppData/Roaming"),&user);
+        assert_eq!(src.len(),1);assert_eq!(src[0].id,"chrome");assert_eq!(src[0].favorite_count,2);
+        // portatil via base extra + Bookmarks.bak
+        let port=root.join("Portable/Data/profile");fs::create_dir_all(&port).unwrap();
+        fs::write(port.join("Bookmarks.bak"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"C","type":"url","url":"https://c.example"}]}}}"#).unwrap();
+        let src2=detect_import_sources_extra(&root.join("vazio"),&root.join("vazio2"),&root.join("Users/Diego"),&[("chrome".into(),root.join("Portable/Data"))]);
+        assert!(src2.iter().any(|x|x.id=="chrome"&&x.favorite_count>=1));
         let _=fs::remove_dir_all(root);
     }
     #[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}
