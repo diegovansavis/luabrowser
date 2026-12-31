@@ -351,7 +351,7 @@ fn bookmark_files_under(base:&PathBuf,depth:usize,out:&mut Vec<PathBuf>){
 }
 
 fn read_bookmarks_text(path:&PathBuf)->Result<String,String>{
-    let bytes=fs::read(path).map_err(|e|format!("{} ({})",e.kind(),e.raw_os_error().unwrap_or(0)))?;
+    let bytes=fs::read(path).map_err(|e|format!("{:?} ({})",e.kind(),e.raw_os_error().unwrap_or(0)))?;
     let bytes=if bytes.starts_with(&[0xEF,0xBB,0xBF]){&bytes[3..]}else{&bytes[..]};
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
@@ -379,7 +379,7 @@ fn diag_candidate(lines:&mut Vec<String>,browser:&str,base:&PathBuf){
     if !base.exists(){lines.push(format!("[{browser}] rejeitado: base inexistente | {shown}"));return;}
     if !base.is_dir(){lines.push(format!("[{browser}] rejeitado: base nao e pasta | {shown}"));return;}
     match fs::read_dir(base){
-        Err(e)=>lines.push(format!("[{browser}] rejeitado: sem leitura da pasta {} ({}) | {shown}",e.kind(),e.raw_os_error().unwrap_or(0))),
+        Err(e)=>lines.push(format!("[{browser}] rejeitado: sem leitura da pasta {:?} ({}) | {shown}",e.kind(),e.raw_os_error().unwrap_or(0))),
         Ok(rd)=>{
             let entries:Vec<_>=rd.flatten().collect();
             lines.push(format!("[{browser}] base lida: {} itens imediatos | {shown}",entries.len()));
