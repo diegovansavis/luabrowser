@@ -20,6 +20,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -43,11 +44,11 @@ pub const WM_VZ_UPDATE_AVAILABLE: u32 = WM_APP + 11;
 pub const WM_VZ_UPDATE_PROGRESS: u32 = WM_APP + 12;
 pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
 
-const TAB_H: i32 = 40;
-const TOOL_H: i32 = 50;
-const FAV_H: i32 = 38;
-const BTN: i32 = 32;
-const OMNI_H: i32 = 34;
+const TAB_H: i32 = 44;
+const TOOL_H: i32 = 56;
+const FAV_H: i32 = 36;
+const BTN: i32 = 36;
+const OMNI_H: i32 = 40;
 const MIN_W: i32 = 860;
 const MIN_H: i32 = 540;
 const ID_EDIT: i32 = 100;
@@ -59,40 +60,44 @@ const ID_FINDNEXT: i32 = 72;
 const ID_FINDCLOSE: i32 = 73;
 const ID_FINDCOUNT: i32 = 74;
 
+// COLORREF do Windows e BGR, nao RGB: escrever rgb() evita a moldura
+// marrom/apagada que aparecia quando os hexadecimais eram lidos ao contrario.
+const fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | (g << 8) | (b << 16)) }
+
 // identidade visual do VelozBrowser: azul eletrico + acento violeta.
 // tema claro
 const C_LIGHT: Theme = Theme {
-    chrome: COLORREF(0x00EEF1F7), chrome2: COLORREF(0x00E4E9F2), tab: COLORREF(0x00D8DFEB), tab_act: COLORREF(0x00FFFFFF),
-    tab_hov: COLORREF(0x00E2E8F3), text: COLORREF(0x001C2333), text_dim: COLORREF(0x0055606F),
-    field: COLORREF(0x00FFFFFF), field_brd: COLORREF(0x00C3CDDF), accent: COLORREF(0x00F2633D), accent2: COLORREF(0x00CF5CFF),
-    hover: COLORREF(0x00DDE3F0), fav: COLORREF(0x00F4F7FC), menu_bg: COLORREF(0x00FFFFFF), menu_hov: COLORREF(0x00EAF0F9),
-    menu_line: COLORREF(0x00E3E8F1), star: COLORREF(0x00E8A020), danger: COLORREF(0x00D64545), ok: COLORREF(0x002E9E4F),
+    chrome: rgb(0xEE, 0xF1, 0xF7), chrome2: rgb(0xE4, 0xE9, 0xF2), tab: rgb(0xD8, 0xDF, 0xEB), tab_act: rgb(0xFF, 0xFF, 0xFF),
+    tab_hov: rgb(0xE2, 0xE8, 0xF3), text: rgb(0x1C, 0x23, 0x33), text_dim: rgb(0x55, 0x60, 0x6F),
+    field: rgb(0xFF, 0xFF, 0xFF), field_brd: rgb(0xC3, 0xCD, 0xDF), accent: rgb(0x1A, 0x6F, 0xD6), accent2: rgb(0xCF, 0x5C, 0xFF),
+    hover: rgb(0xDD, 0xE3, 0xF0), fav: rgb(0xF4, 0xF7, 0xFC), menu_bg: rgb(0xFF, 0xFF, 0xFF), menu_hov: rgb(0xEA, 0xF0, 0xF9),
+    menu_line: rgb(0xE3, 0xE8, 0xF1), star: rgb(0xE8, 0xA0, 0x20), danger: rgb(0xD6, 0x45, 0x45), ok: rgb(0x2E, 0x9E, 0x4F),
     pv: false,
 };
 // tema escuro
 const C_DARK: Theme = Theme {
-    chrome: COLORREF(0x00141820), chrome2: COLORREF(0x001A1F2B), tab: COLORREF(0x001E2532), tab_act: COLORREF(0x00263140),
-    tab_hov: COLORREF(0x00222833), text: COLORREF(0xFFE9ECF5), text_dim: COLORREF(0xFF98A1B6),
-    field: COLORREF(0x0011161F), field_brd: COLORREF(0x00303C52), accent: COLORREF(0x009DB9FF), accent2: COLORREF(0xFFB18CFF),
-    hover: COLORREF(0x0024303F), fav: COLORREF(0x00222B3C), menu_bg: COLORREF(0x00202833), menu_hov: COLORREF(0x0030394E),
-    menu_line: COLORREF(0x00344155), star: COLORREF(0x00F5B83D), danger: COLORREF(0x00F0705F), ok: COLORREF(0xFF5CC98A),
+    chrome: rgb(0x20, 0x23, 0x2A), chrome2: rgb(0x28, 0x2C, 0x34), tab: rgb(0x2B, 0x30, 0x38), tab_act: rgb(0x3A, 0x41, 0x4D),
+    tab_hov: rgb(0x33, 0x39, 0x44), text: rgb(0xFF, 0xFF, 0xFF), text_dim: rgb(0xC3, 0xCB, 0xD6),
+    field: rgb(0x15, 0x18, 0x1E), field_brd: rgb(0x4A, 0x53, 0x61), accent: rgb(0x6E, 0xA8, 0xFF), accent2: rgb(0xB1, 0x8C, 0xFF),
+    hover: rgb(0x3A, 0x41, 0x4D), fav: rgb(0x2A, 0x2F, 0x37), menu_bg: rgb(0x2B, 0x30, 0x38), menu_hov: rgb(0x3A, 0x41, 0x4D),
+    menu_line: rgb(0x45, 0x4D, 0x59), star: rgb(0xF5, 0xB8, 0x3D), danger: rgb(0xF0, 0x70, 0x5F), ok: rgb(0x5C, 0xC9, 0x8A),
     pv: true,
 };
 // janela anonima: acento violeta em qualquer tema (identidade clara)
 const C_PRIV: Theme = Theme {
-    chrome: COLORREF(0x00F3EFFB), chrome2: COLORREF(0x00EBE4F8), tab: COLORREF(0x00E4DCF5), tab_act: COLORREF(0x00FFFFFF),
-    tab_hov: COLORREF(0x00EAE1F8), text: COLORREF(0x001C1730), text_dim: COLORREF(0x005D5478),
-    field: COLORREF(0x00FFFFFF), field_brd: COLORREF(0x00D2C4EE), accent: COLORREF(0x007C3AED), accent2: COLORREF(0x009366F6),
-    hover: COLORREF(0x00E4DBF7), fav: COLORREF(0x00F4F0FC), menu_bg: COLORREF(0x00FFFFFF), menu_hov: COLORREF(0x00F0E9FC),
-    menu_line: COLORREF(0x00E7DEF5), star: COLORREF(0x00E8A020), danger: COLORREF(0x00D64545), ok: COLORREF(0x002E9E4F),
+    chrome: rgb(0xF3, 0xEF, 0xFB), chrome2: rgb(0xEB, 0xE4, 0xF8), tab: rgb(0xE4, 0xDC, 0xF5), tab_act: rgb(0xFF, 0xFF, 0xFF),
+    tab_hov: rgb(0xEA, 0xE1, 0xF8), text: rgb(0x1C, 0x17, 0x30), text_dim: rgb(0x5D, 0x54, 0x78),
+    field: rgb(0xFF, 0xFF, 0xFF), field_brd: rgb(0xD2, 0xC4, 0xEE), accent: rgb(0x7C, 0x3A, 0xED), accent2: rgb(0x93, 0x66, 0xF6),
+    hover: rgb(0xE4, 0xDB, 0xF7), fav: rgb(0xF4, 0xF0, 0xFC), menu_bg: rgb(0xFF, 0xFF, 0xFF), menu_hov: rgb(0xF0, 0xE9, 0xFC),
+    menu_line: rgb(0xE7, 0xDE, 0xF5), star: rgb(0xE8, 0xA0, 0x20), danger: rgb(0xD6, 0x45, 0x45), ok: rgb(0x2E, 0x9E, 0x4F),
     pv: true,
 };
 const C_PRIV_D: Theme = Theme {
-    chrome: COLORREF(0x00161126), chrome2: COLORREF(0x001A1630), tab: COLORREF(0x001E1834), tab_act: COLORREF(0x00271F45),
-    tab_hov: COLORREF(0x0022193A), text: COLORREF(0xFFEDE9F8), text_dim: COLORREF(0xFFAAA0C8),
-    field: COLORREF(0x00120E20), field_brd: COLORREF(0x00382C5E), accent: COLORREF(0xFFA78BFA), accent2: COLORREF(0xFF818CF8),
-    hover: COLORREF(0x0027204A), fav: COLORREF(0x00201938), menu_bg: COLORREF(0x0022193A), menu_hov: COLORREF(0x0030295E),
-    menu_line: COLORREF(0x00372C60), star: COLORREF(0x00F5B83D), danger: COLORREF(0x00F0705F), ok: COLORREF(0xFF5CC98A),
+    chrome: rgb(0x16, 0x11, 0x26), chrome2: rgb(0x1A, 0x16, 0x30), tab: rgb(0x1E, 0x18, 0x34), tab_act: rgb(0x27, 0x1F, 0x45),
+    tab_hov: rgb(0x22, 0x19, 0x3A), text: rgb(0xED, 0xE9, 0xF8), text_dim: rgb(0xAA, 0xA0, 0xC8),
+    field: rgb(0x12, 0x0E, 0x20), field_brd: rgb(0x38, 0x2C, 0x5E), accent: rgb(0xA7, 0x8B, 0xFA), accent2: rgb(0x81, 0x8C, 0xF8),
+    hover: rgb(0x27, 0x20, 0x4A), fav: rgb(0x20, 0x19, 0x38), menu_bg: rgb(0x22, 0x19, 0x3A), menu_hov: rgb(0x30, 0x29, 0x5E),
+    menu_line: rgb(0x37, 0x2C, 0x60), star: rgb(0xF5, 0xB8, 0x3D), danger: rgb(0xF0, 0x70, 0x5F), ok: rgb(0x5C, 0xC9, 0x8A),
     pv: true,
 };
 
@@ -257,19 +262,19 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     // (rodinha do mouse sobre a faixa), sem sumir com nenhuma aba.
     let n = b.tabs.len().max(1);
     let gaps = 6 * n as i32;
-    let avail = (w - 130 - gaps).max(160);
+    let avail = (w - 64 - gaps).max(180);
     let mut widths: Vec<i32> = b.tabs.iter().map(|t| {
         let title = if t.private { format!("Anon · {}", t.title) } else { t.title.clone() };
-        (text_w_pub(&title, 12) + 58).clamp(72, 210)
+        (text_w_pub(&title, 13) + 66).clamp(150, 240)
     }).collect();
     let sum: i32 = widths.iter().sum::<i32>() + gaps;
     if sum > avail && !widths.is_empty() {
         let f = avail as f64 / sum as f64;
-        for wi in &mut widths { *wi = ((*wi as f64 * f) as i32).max(56); }
+        for wi in &mut widths { *wi = ((*wi as f64 * f) as i32).max(72); }
     }
     // total real da faixa (para limitar a rolagem)
     let total_w: i32 = widths.iter().sum::<i32>() + 6 * widths.len() as i32;
-    let max_scroll = (total_w - (w - 130)).max(0);
+    let max_scroll = (total_w - (w - 64)).max(0);
     let scroll = TAB_SCROLL.with(|s| {
         let cur = s.get();
         let c = cur.clamp(0, max_scroll);
@@ -280,13 +285,14 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     for (i, wi) in widths.iter().enumerate() {
         if i >= b.tabs.len() { break; }
         let tw = *wi;
-        if tw >= 56 {
-            l.tabs.push((rr(x, 5, tw, TAB_H - 10), i));
+        if tw >= 72 {
+            l.tabs.push((rr(x, 6, tw, TAB_H - 8), i));
         }
         x += tw + 6;
     }
-    // botao "+" redondo no fim da faixa de abas
-    l.btns.push((rr(w - 46, 8, 28, TAB_H - 16), B_NEWTAB));
+    // botao "+" logo depois da ultima aba, como navegador de verdade
+    let plus_x = (x + 2).clamp(10, (w - 44).max(10));
+    l.btns.push((rr(plus_x, 8, 34, TAB_H - 12), B_NEWTAB));
 
     // ---- toolbar: botoes 32px com mesmo passo e espacamento
     let ty = TAB_H;
@@ -294,7 +300,7 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     let mut bx = 10;
     for code in [B_BACK, B_FWD, B_RELOAD, B_HOME] {
         l.btns.push((rr(bx, by, BTN, BTN), code));
-        bx += BTN + 5;
+        bx += BTN + 4;
     }
     // cluster da direita: downloads e menu (32px, mesma altura)
     l.btns.push((rr(w - 10 - BTN, by, BTN, BTN), B_MENU));
@@ -305,10 +311,10 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     let omni_r = w - 10 - BTN * 2 - 6 - 10;
     l.omni = rr(omni_l, ty + (TOOL_H - OMNI_H) / 2, (omni_r - omni_l).max(120), OMNI_H);
     // controle de texto: deixa espaco para cadeado (esq) e escudo+estrela (dir)
-    l.edit = rr(l.omni.left + 34, l.omni.top + 4, (l.omni.right - l.omni.left - 34 - 68).max(60), OMNI_H - 8);
+    l.edit = rr(l.omni.left + 38, l.omni.top + 5, (l.omni.right - l.omni.left - 38 - 76).max(60), OMNI_H - 10);
     // escudo e estrela dentro da barra, no mesmo padrao de icone
-    l.btns.push((rr(l.omni.right - 62, l.omni.top + 3, 30, OMNI_H - 6), B_SHIELD));
-    l.btns.push((rr(l.omni.right - 30, l.omni.top + 3, 28, OMNI_H - 6), B_FAV));
+    l.btns.push((rr(l.omni.right - 70, l.omni.top + 3, 34, OMNI_H - 6), B_SHIELD));
+    l.btns.push((rr(l.omni.right - 34, l.omni.top + 3, 32, OMNI_H - 6), B_FAV));
 
     // ---- barra de favoritos: pilulas
     let mut y = TAB_H + TOOL_H;
@@ -739,7 +745,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let _ = DeleteObject(bg.into());
 
         // ---- faixa de abas: pilulas arredondadas
-        let font_tab = make_font(12);
+        let font_tab = make_font(13);
         let win_w = rc_all.right;
         for (i, (r, ti)) in l.tabs.iter().enumerate() {
             if r.right < -8 || r.left > win_w + 8 { continue; } // fora da faixa visivel
@@ -775,7 +781,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let orig_len = title.len();
             let mut tt = title;
             let maxw = (r.right - r.left) - 52;
-            while !tt.is_empty() && text_w_pub(&tt, 12) > maxw { tt.pop(); }
+            while !tt.is_empty() && text_w_pub(&tt, 13) > maxw { tt.pop(); }
             if tt.len() < orig_len { tt.push('…'); }
             let mut tr = RECT { left: r.left + 30, top: r.top, right: r.right - 26, bottom: r.bottom };
             let old = set_font(hdc, font_tab);
@@ -805,7 +811,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cx = r.right - 14;
             let cy = (r.top + r.bottom) / 2;
             let cc = if active || h { pal.text } else { pal.text_dim };
-            icon(hdc, 38, cx, cy, 14, cc);
+            icon(hdc, 38, cx, cy, 16, cc);
         }
         let _ = DeleteObject(font_tab.into());
 
@@ -827,10 +833,10 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cy = (r.top + r.bottom) / 2;
             if hov == B_NEWTAB as i32 {
                 let hb = CreateSolidBrush(pal.hover);
-                ell(hdc, cx, cy, 14, 14, hb);
+                ell(hdc, cx, cy, 16, 16, hb);
                 let _ = DeleteObject(hb.into());
             }
-            icon(hdc, B_NEWTAB, cx, cy, 16, pal.text);
+            icon(hdc, B_NEWTAB, cx, cy, 18, pal.text);
         }
         // icones da toolbar
         for (code, enabled) in [(B_BACK, can_back), (B_FWD, can_fwd), (B_RELOAD, true), (B_HOME, true), (B_DL, true), (B_MENU, true)] {
@@ -838,7 +844,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 let cx = (r.left + r.right) / 2;
                 let cy = (r.top + r.bottom) / 2;
                 let col = if enabled { pal.text } else { pal.text_dim };
-                icon(hdc, code, cx, cy, 17, col);
+                icon(hdc, code, cx, cy, 19, col);
             }
         }
 
@@ -922,7 +928,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                     let mut tr = RECT { left: r.left + 26, top: r.top, right: r.right - 8, bottom: r.bottom };
                     let old = set_font(hdc, font_f);
                     let _ = SetBkMode(hdc, TRANSPARENT);
-                    let _ = SetTextColor(hdc, if h { pal.text } else { pal.text_dim });
+                    let _ = SetTextColor(hdc, pal.text);
                     let mut wv = wide(&f.title);
                     let _ = DrawTextW(hdc, &mut wv, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                     let _ = SelectObject(hdc, old);
@@ -944,8 +950,31 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
     }
 }
 
+thread_local! {
+    static EDIT_DIRTY: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static EDIT_SYNCING: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+fn edit_dirty() -> bool { EDIT_DIRTY.with(|d| d.get()) }
+pub fn set_edit_dirty(v: bool) { EDIT_DIRTY.with(|d| d.set(v)); }
+fn set_edit_text(edit: HWND, text: &str) {
+    unsafe {
+        EDIT_SYNCING.with(|d| d.set(true));
+        let wv = wide(text);
+        let _ = SendMessageW(edit, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+        EDIT_SYNCING.with(|d| d.set(false));
+    }
+}
+
+fn apply_titlebar_theme(hwnd: HWND) {
+    unsafe {
+        let dark: i32 = if theme_dark() { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+    }
+}
+
 pub fn refresh_chrome(b: &mut Browser) {
     unsafe {
+        apply_titlebar_theme(b.hwnd);
         let _ = InvalidateRect(Some(b.hwnd), None, true);
         sync_anim_timer(b.hwnd, b);
         // titulo da janela segue a aba ativa
@@ -957,10 +986,11 @@ pub fn refresh_chrome(b: &mut Browser) {
         // barra de endereco mostra a url (so quando nao esta em edicao)
         layout_controls(b.hwnd);
         if let Ok(e) = GetDlgItem(Some(b.hwnd), ID_EDIT) {
-            if GetFocus() != e {
-                let url = b.active_tab().map(|t| if t.url.is_empty() { String::new() } else { t.url.clone() }).unwrap_or_default();
-                let wv = wide(&url);
-                let _ = SendMessageW(e, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+            // Endereco completo sempre sincronizado, inclusive SPA (YouTube):
+            // so nao sobrescreve enquanto a pessoa esta digitando de verdade.
+            if !edit_dirty() {
+                let url = b.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+                set_edit_text(e, &url);
             }
         }
     }
@@ -1013,6 +1043,8 @@ fn url_encode(s: &str) -> String {
 }
 
 fn navigate_active(b: &mut Browser, url: &str) {
+    set_edit_dirty(false);
+    hide_suggestions(b.hwnd);
     let u = resolve_input(b, url);
     if let Some(t) = b.active_tab_mut() {
         t.navigate(&u);
@@ -1086,16 +1118,17 @@ fn sug_items(b: &Browser, q: &str) -> Vec<String> {
         }
     }
     for h in store::load_history().iter().take(500) {
-        if out.len() >= 9 { break; }
+        if out.len() >= 8 { break; }
         if h.title.to_lowercase().contains(&ql) || h.url.to_lowercase().contains(&ql) {
             out.push(format!("{}\u{1}{}", if h.title.is_empty() { h.url.clone() } else { h.title.clone() }, h.url));
         }
     }
     out.dedup();
-    out.truncate(9);
+    out.truncate(8);
     if !sug_needs_url(q) {
         out.push(format!("Pesquisar no mecanismo\u{1}search:{}", q.trim()));
     }
+    out.truncate(8);
     out
 }
 
@@ -1227,7 +1260,7 @@ fn draw_sug_item(di: &DRAWITEMSTRUCT) {
         let old1 = SelectObject(hdc, f1.into());
         let _ = SetTextColor(hdc, if selected { pal.text } else { pal.text });
         let mut wv = wide(&label);
-        let mut r1 = RECT { left: tx, top: rc.top, right: tx + tw, bottom: rc.top + 24 };
+        let mut r1 = RECT { left: tx, top: rc.top + 1, right: tx + tw, bottom: rc.top + 21 };
         let _ = DrawTextW(hdc, &mut wv, &mut r1, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
         let _ = SelectObject(hdc, old1);
         let _ = DeleteObject(f1.into());
@@ -1236,7 +1269,7 @@ fn draw_sug_item(di: &DRAWITEMSTRUCT) {
         let _ = SetTextColor(hdc, pal.text_dim);
         let s2 = if is_search { "Pesquisar no mecanismo".to_string() } else { sub };
         let mut wv2 = wide(&s2);
-        let mut r2 = RECT { left: tx, top: rc.top + 22, right: tx + tw, bottom: rc.bottom };
+        let mut r2 = RECT { left: tx, top: rc.top + 20, right: tx + tw, bottom: rc.bottom };
         let _ = DrawTextW(hdc, &mut wv2, &mut r2, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
         let _ = SelectObject(hdc, old2);
         let _ = DeleteObject(f2.into());
@@ -1252,7 +1285,9 @@ fn show_suggestions(hwnd: HWND, b: &mut Browser) {
         let n = SendMessageW(e, WM_GETTEXT, Some(WPARAM(buf.len())), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
         let q = String::from_utf16_lossy(&buf[..n]);
         let items = sug_items(b, &q);
-        if items.len() <= 1 && q.trim().is_empty() {
+        // So abre digitando na barra: sincronizar o endereco ao navegar
+        // nao pode reabrir a lista sozinho (era o defeito gigante preso).
+        if !edit_dirty() || GetFocus() != e || q.trim().is_empty() || items.is_empty() {
             let _ = ShowWindow(lb, SW_HIDE);
             return;
         }
@@ -1267,7 +1302,7 @@ fn show_suggestions(hwnd: HWND, b: &mut Browser) {
         // posicao: embaixo da barra de endereco, mesmo largo, cantos arredondados
         let l = compute_layout(hwnd, b);
         let iw = (l.omni.right - l.omni.left).max(200);
-        let ih = (items.len() as i32 * 42).min(320);
+        let ih = (items.len() as i32 * 38).min(304);
         let _ = SetWindowPos(lb, None, l.omni.left, l.omni.bottom + 6, iw, ih, SWP_NOZORDER | SWP_NOACTIVATE);
         let rgn = CreateRoundRectRgn(0, 0, iw, ih, 16, 16); {
             let _ = SetWindowRgn(lb, Some(rgn), true);
@@ -1278,7 +1313,7 @@ fn show_suggestions(hwnd: HWND, b: &mut Browser) {
     }
 }
 
-fn hide_suggestions(hwnd: HWND) {
+pub fn hide_suggestions(hwnd: HWND) {
     unsafe {
         let lb = sug_list(hwnd);
         if !lb.is_invalid() { let _ = ShowWindow(lb, SW_HIDE); }
@@ -1292,6 +1327,7 @@ fn pick_suggestion(hwnd: HWND, b: &mut Browser, idx: usize) {
             let mut parts = it.splitn(2, '\u{1}');
             let _label = parts.next().unwrap_or("");
             let target = parts.next().unwrap_or("");
+            set_edit_dirty(false);
             hide_suggestions(hwnd);
             if let Some(rest) = target.strip_prefix("search:") {
                 navigate_active(b, rest);
@@ -1427,8 +1463,8 @@ struct MenuModel {
     born: u32, // GetTickCount da criacao (carencia contra roubo de foco)
 }
 
-const ROW_H: i32 = 34;
-const MENU_W: i32 = 292;
+const ROW_H: i32 = 36;
+const MENU_W: i32 = 308;
 const MENU_PAD: i32 = 8;
 
 fn menu_model(hwnd: HWND) -> Option<*mut MenuModel> {
@@ -1498,7 +1534,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 let cy = y + (ROW_H - 4) / 2;
                 // icone vetorial
-                let icol = if it.danger { pal.danger } else { pal.text_dim };
+                let icol = if it.danger { pal.danger } else { pal.text };
                 icon(hdc, it.icon, MENU_PAD + 20, cy, 15, icol);
                 // check a esquerda do texto
                 let mut tx = MENU_PAD + 38;
@@ -1653,18 +1689,6 @@ fn show_menu(hwnd: HWND, b: &mut Browser) {
         mi(12, "Downloads", "Ctrl+J", B_DL),
         mi_sep(),
     ];
-    // favoritos direto no menu (ate 6)
-    let favs = b.favs.clone();
-    if favs.is_empty() {
-        items.push(mi(0, "Favoritos (vazio)", "", 20));
-    } else {
-        for (i, f) in favs.iter().take(6).enumerate() {
-            let mut it = mi((100 + i) as i32, &f.title, "", 33);
-            if it.label.is_empty() { it.label = f.url.clone(); }
-            items.push(it);
-        }
-    }
-    items.push(mi_sep());
     items.push(mi_chk(32, "Mostrar barra de favoritos", 45, b.settings.show_favbar));
     items.push(mi_sep());
     items.push(mi(31, "Buscar na página", "Ctrl+F", 32));
@@ -1672,16 +1696,9 @@ fn show_menu(hwnd: HWND, b: &mut Browser) {
     items.push(mi(34, "Reduzir", "Ctrl+-", 40));
     items.push(mi(35, "Zoom 100%", "", 48));
     items.push(mi_sep());
-    let cur = b.settings.theme;
-    items.push(mi_chk(41, "Tema: sistema", 37, cur == 0));
-    items.push(mi_chk(42, "Tema: claro", 37, cur == 1));
-    items.push(mi_chk(43, "Tema: escuro", 37, cur == 2));
-    items.push(mi_sep());
     items.push(mi(21, "Configurações", "", 36));
     items.push(mi(22, "Limpar cookies e cache", "", 46));
-    items.push(mi_danger(23, "Apagar todos os dados", 47));
     items.push(mi_sep());
-    items.push(mi(0, &format!("VelozBrowser {}", env!("CARGO_PKG_VERSION")), "", 0));
     items.push(mi_danger(30, "Sair", 35));
 
     let h = menu_height(&items);
@@ -1703,7 +1720,7 @@ fn show_menu(hwnd: HWND, b: &mut Browser) {
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let x = (pt.x - MENU_W).max(wa.left + 4).min(wa.right - MENU_W - 4);
-        let mut y = pt.y - h + 8;
+        let mut y = pt.y + 6;
         if y < wa.top + 4 { y = wa.top + 4; }
         if y + h > wa.bottom - 4 { y = wa.bottom - h - 4; }
 
@@ -2917,7 +2934,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_VZ_HIDE_SUG => {
+            set_edit_dirty(false);
             hide_suggestions(hwnd);
+            if let Some(p) = browser_ptr(hwnd) {
+                refresh_chrome(&mut *p);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -3000,9 +3021,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if !edit.is_invalid() && hn == edit {
                 match code {
                     EN_CHANGE => {
+                        if EDIT_SYNCING.with(|d| d.get()) {
+                            return LRESULT(0);
+                        }
+                        set_edit_dirty(true);
                         hide_find(hwnd);
                         if let Some(p) = browser_ptr(hwnd) {
                             show_suggestions(hwnd, &mut *p);
+                        }
+                    }
+                    EN_KILLFOCUS => {
+                        if GetFocus() != sug_list(hwnd) {
+                            set_edit_dirty(false);
+                            hide_suggestions(hwnd);
+                            if let Some(p) = browser_ptr(hwnd) {
+                                refresh_chrome(&mut *p);
+                            }
                         }
                     }
                     EN_SETFOCUS => {
@@ -3112,7 +3146,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MEASUREITEM => {
             let mi = lp.0 as *mut MEASUREITEMSTRUCT;
             if (*mi).CtlID == ID_SUG as u32 {
-                (*mi).itemHeight = 42;
+                (*mi).itemHeight = 38;
             }
             LRESULT(0)
         }
@@ -3145,6 +3179,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_VZ_SUGENTER => {
+            set_edit_dirty(false);
+            hide_suggestions(hwnd);
             let lb = sug_list(hwnd);
             let mut picked = false;
             if !lb.is_invalid() && IsWindowVisible(lb).as_bool() {

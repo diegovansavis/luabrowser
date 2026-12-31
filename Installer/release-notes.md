@@ -1,4 +1,5 @@
-1. Atualização reconhecida quase na hora ao abrir e com o navegador aberto, sem esperar e sem depender da API do GitHub.
-2. Aviso bloqueante com as novidades e botão Atualizar agora, sem botão Depois: nada baixa nem reinicia sozinho no meio do uso.
-3. Baixa só os arquivos novos ou alterados, com novas tentativas se falhar, conferência de tamanho e SHA-256 e volta atrás se a troca falhar.
-4. Reabre com as mesmas abas, favoritos, histórico e configurações, e o log de erros nasce limpo na versão nova.
+1. Interface refeita como navegador de verdade: abas largas no topo com X visível, botão de nova aba junto das abas e tema escuro neutro com texto branco.
+2. Barra de endereço maior, arredondada, com cadeado e endereço completo também no YouTube.
+3. Sugestões pequenas, no máximo 8, fechando ao navegar, clicar fora ou apertar Esc.
+4. Menu claro e compacto abrindo para baixo, favoritos opcionais e barra de título seguindo o tema.
+5. Bloqueio geral, abas, favoritos, histórico e atualização automática preservados.

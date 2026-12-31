@@ -504,6 +504,8 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
             if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
                 t.loading = true;
             }
+            crate::set_edit_dirty(false);
+            crate::hide_suggestions(b.hwnd);
             crate::refresh_chrome(b);
             Ok(())
         }));
@@ -615,9 +617,30 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         std::mem::forget(h);
     }
 
-    // SourceChanged / ContentLoading -> mantidos para futuros ajustes
+    // SourceChanged: SPA (YouTube) troca o endereco sem NavigationCompleted;
+    // sem isto a barra ficava so com o dominio digitado.
     {
-        let h = SourceChangedEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, _a: Option<ICoreWebView2SourceChangedEventArgs>| Ok(())));
+        let h = SourceChangedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, _a: Option<ICoreWebView2SourceChangedEventArgs>| {
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            if let (Some(w), Some(t)) = (&wv, b.tabs.iter_mut().find(|t| t.id == id)) {
+                let mut sp = PWSTR::null();
+                if unsafe { w.Source(&mut sp) }.is_ok() {
+                    let src = take_pwstr(sp);
+                    if src.contains("VZ_NTP") {
+                        t.url = String::new();
+                    } else if !src.is_empty() && src != "about:blank" && !src.contains("VZ_ERR") {
+                        t.url = src;
+                    }
+                }
+                let mut cb = BOOL(0);
+                let mut cf = BOOL(0);
+                t.can_back = unsafe { w.CanGoBack(&mut cb) }.is_ok() && cb.as_bool();
+                t.can_fwd = unsafe { w.CanGoForward(&mut cf) }.is_ok() && cf.as_bool();
+            }
+            crate::hide_suggestions(b.hwnd);
+            crate::refresh_chrome(b);
+            Ok(())
+        }));
         let mut tok = reg_token();
         let _ = unsafe { webview.add_SourceChanged(&h, &mut tok) };
         std::mem::forget(h);
