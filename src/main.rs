@@ -2441,7 +2441,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_DRAWITEM => {
             let di = &*(lp.0 as *const DRAWITEMSTRUCT);
-            draw_pill_button(di, di.CtlID == 10);
+            draw_pill_button(di, di.CtlID == 10u32);
             LRESULT(1)
         }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
@@ -2654,7 +2654,7 @@ unsafe extern "system" fn account_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->L
    match result{Ok(m)=>{let wv=wide(&m);let _=MessageBoxW(Some(hwnd),PCWSTR(wv.as_ptr()),w!("Conta Lua Browser"),MB_ICONINFORMATION|MB_OK);if id==71||id==72{let r=MessageBoxW(Some(hwnd),w!("Quer deixar o Lua Browser como navegador padrão?\n\nAbre a tela oficial do Windows para você confirmar."),w!("Navegador padrão"),MB_YESNO|MB_ICONQUESTION).0;if r==IDYES.0 as i32{open_default_browser_settings();}}}
     Err(e)=>{let wv=wide(&e);let _=MessageBoxW(Some(hwnd),PCWSTR(wv.as_ptr()),w!("Conta Lua Browser"),MB_ICONERROR|MB_OK);}}
    LRESULT(0)}
-  WM_DRAWITEM=>{let di=&*(lp.0 as *const DRAWITEMSTRUCT);draw_pill_button(di,di.CtlID==70||di.CtlID==74);LRESULT(1)}
+  WM_DRAWITEM=>{let di=&*(lp.0 as *const DRAWITEMSTRUCT);draw_pill_button(di,di.CtlID==70u32||di.CtlID==74u32);LRESULT(1)}
   WM_ERASEBKGND=>themed_erase(hwnd,wp),
   WM_CTLCOLOREDIT|WM_CTLCOLORSTATIC|WM_CTLCOLORLISTBOX|WM_CTLCOLORBTN=>themed_child(msg,wp,true).unwrap_or(LRESULT(0)),
   _=>DefWindowProcW(hwnd,msg,wp,lp)
@@ -2876,7 +2876,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             LRESULT(0)
         }
-        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); draw_pill_button(di, di.CtlID == ID_SAVE); LRESULT(1) }
+        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); draw_pill_button(di, di.CtlID == ID_SAVE as u32); LRESULT(1) }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             themed_child(msg, wp, true).unwrap_or(LRESULT(0))
@@ -3051,7 +3051,7 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             LRESULT(0)
         }
-        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); draw_pill_button(di, di.CtlID == 40); LRESULT(1) }
+        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); draw_pill_button(di, di.CtlID == 40u32); LRESULT(1) }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             themed_child(msg, wp, true).unwrap_or(LRESULT(0))
