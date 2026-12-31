@@ -302,6 +302,7 @@ pub struct ImportSource {
     pub profile: String,
     pub kind: ImportKind,
     pub path: PathBuf,       // Bookmarks (Chromium), places.sqlite (Firefox) ou pasta Favorites (IE)
+    pub paths: Vec<PathBuf>, // todos os arquivos de favoritos do perfil (Bookmarks + AccountBookmarks)
     pub profile_dir: PathBuf,
     pub favorite_count: usize,
 }
@@ -311,23 +312,36 @@ pub struct ImportOptions { pub favorites: bool, pub history: bool, pub search_en
 pub struct ImportResult { pub favorites: usize, pub history: usize, pub search_engine: bool }
 
 fn env_path(name:&str)->PathBuf{PathBuf::from(std::env::var(name).unwrap_or_default())}
-fn profile_dirs(base:&PathBuf)->Vec<PathBuf>{
-    // Nao confiar so em "Default"/"Profile N": perfil do Chrome pode ter
-    // outro nome de pasta. Vale qualquer pasta imediata com Bookmarks,
-    // mais as listadas no "Local State" (profile.info_cache).
-    let mut v:Vec<PathBuf>=Vec::new();
-    let mut push=|d:PathBuf,v:&mut Vec<PathBuf>|{if d.is_dir()&&!v.contains(&d){v.push(d);}};
-    push(base.join("Default"),&mut v);
+// Chrome novo guarda favoritos da conta Google em "AccountBookmarks",
+// separado do "Bookmarks" do aparelho (mesmo JSON). Sem ler os dois, o
+// perfil aparece sem favoritos e nem o Brave puxa. Ordem: aparelho, conta,
+// backups por ultimo.
+const BOOKMARK_FILES:[&str;4]=["Bookmarks","AccountBookmarks","Bookmarks.bak","AccountBookmarks.bak"];
+fn local_state_profiles(base:&PathBuf)->Vec<(String,String)>{
+    // (pasta, nome de exibicao) do profile.info_cache do "Local State"
+    let mut out=Vec::new();
     if let Ok(text)=fs::read_to_string(base.join("Local State")){
         if let Ok(j)=serde_json::from_str::<serde_json::Value>(&text){
             if let Some(cache)=j.pointer("/profile/info_cache").and_then(|x|x.as_object()){
-                let mut names:Vec<_>=cache.keys().cloned().collect();names.sort();
-                for n in names{push(base.join(n),&mut v);}
+                for (folder,info) in cache{
+                    let name=info.get("name").and_then(|x|x.as_str()).unwrap_or("").trim().to_string();
+                    out.push((folder.clone(),name));
+                }
             }
         }
     }
+    out.sort();out
+}
+fn profile_dirs(base:&PathBuf)->Vec<PathBuf>{
+    // Todas as pastas imediatas, sem excecao: Default, Profile 1..N (inclusive
+    // Profile 4), nome personalizado e qualquer outra. Filtrar por nome ou
+    // por ter "Bookmarks" pulava perfil real (favoritos so no AccountBookmarks).
+    let mut v:Vec<PathBuf>=Vec::new();
+    let mut push=|d:PathBuf,v:&mut Vec<PathBuf>|{if d.is_dir()&&!v.contains(&d){v.push(d);}};
+    push(base.join("Default"),&mut v);
+    for (folder,_) in local_state_profiles(base){push(base.join(folder),&mut v);}
     if let Ok(rd)=fs::read_dir(base){
-        let mut ps:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()&&p.join("Bookmarks").is_file()).collect();
+        let mut ps:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();
         ps.sort();for d in ps{push(d,&mut v);}
     }
     v
@@ -337,7 +351,7 @@ fn bookmark_files_under(base:&PathBuf,depth:usize,out:&mut Vec<PathBuf>){
     // ha perfil aninhado (User Data\User Data), portatil, outro usuario,
     // ProgramData e Bookmarks.bak quando o principal some/corrompe.
     if depth>5 || out.len()>200 {return;}
-    for name in ["Bookmarks","Bookmarks.bak"]{
+    for name in BOOKMARK_FILES{
         let f=base.join(name); if f.is_file() && !out.contains(&f){out.push(f);}
     }
     if let Ok(rd)=fs::read_dir(base){
@@ -392,10 +406,20 @@ fn diag_candidate(lines:&mut Vec<String>,browser:&str,base:&PathBuf){
             lines.push(format!("[{browser}] base lida: {} itens imediatos | {shown}",entries.len()));
         }
     }
+    // Linha por perfil conferido (Default/Profile N/Local State), mesmo sem
+    // arquivo, para o log provar que nenhum perfil foi pulado.
+    let mut profile_names:Vec<String>=local_state_profiles(base).into_iter().map(|(f,_)|f).collect();
+    if let Ok(rd)=fs::read_dir(base){for e in rd.flatten(){let n=e.file_name().to_string_lossy().to_string();
+        if e.path().is_dir()&&(n=="Default"||n.starts_with("Profile "))&&!profile_names.contains(&n){profile_names.push(n);}}}
+    profile_names.sort();
+    for n in &profile_names{
+        let dir=base.join(n);
+        let found:Vec<&str>=BOOKMARK_FILES.iter().cloned().filter(|f|dir.join(f).is_file()).collect();
+        lines.push(format!("[{browser}] perfil conferido: {n} | arquivos: {}",if found.is_empty(){"nenhum".to_string()}else{found.join(", ")}));
+    }
     let mut files:Vec<PathBuf>=Vec::new();
-    for dir in profile_dirs(base){for n in ["Bookmarks","Bookmarks.bak"]{let f=dir.join(n);if !files.contains(&f){files.push(f);}}}
     bookmark_files_under(base,0,&mut files);
-    if files.is_empty(){lines.push(format!("[{browser}] rejeitado: nenhum Bookmarks/Bookmarks.bak encontrado | {shown}"));return;}
+    if files.is_empty(){lines.push(format!("[{browser}] rejeitado: nenhum Bookmarks/AccountBookmarks encontrado | {shown}"));return;}
     for f in files{
         let shown=sanitize_diag_path(&f);
         if !f.is_file(){lines.push(format!("[{browser}] rejeitado: arquivo inexistente | {shown}"));continue;}
@@ -446,36 +470,45 @@ pub fn import_diagnostics()->String{
     lines.push(format!("resultado: {}",if found.is_empty(){"nenhum navegador".to_string()}else{found.iter().map(|x|format!("{}={}",x.id,x.favorite_count)).collect::<Vec<_>>().join(", ")}));
     lines.join("\n")
 }
-fn chromium_source(id:&str,name:&str,base:PathBuf)->Option<ImportSource>{
-    chromium_source_bases(id,name,&[base])
-}
-fn chromium_source_bases(id:&str,name:&str,bases:&[PathBuf])->Option<ImportSource>{
+fn chromium_sources_bases(id:&str,name:&str,bases:&[PathBuf])->Vec<ImportSource>{
     let mut files:Vec<PathBuf>=Vec::new();
-    for base in bases{
-        for dir in profile_dirs(base){
-            for n in ["Bookmarks","Bookmarks.bak"]{let f=dir.join(n);if f.is_file()&&!files.contains(&f){files.push(f);}}
+    for base in bases{bookmark_files_under(base,0,&mut files);}
+    // Agrupa por pasta do perfil: Bookmarks + AccountBookmarks do mesmo
+    // perfil entram juntos, sem duplicar favorito repetido nos dois.
+    let mut dirs:Vec<PathBuf>=Vec::new();
+    for f in &files{if let Some(d)=f.parent(){let d=d.to_path_buf();if !dirs.contains(&d){dirs.push(d);}}}
+    dirs.sort();
+    let mut out=Vec::new();
+    for dir in dirs{
+        let mut paths:Vec<PathBuf>=BOOKMARK_FILES.iter().map(|n|dir.join(n)).filter(|f|files.contains(f)).collect();
+        if paths.is_empty(){continue;}
+        // Backup so entra se o principal nao tiver favorito nenhum.
+        let main_count:usize=paths.iter().filter(|f|!f.to_string_lossy().ends_with(".bak"))
+            .map(|f|read_bookmarks_text(f).map(|t|parse_chrome_bookmarks(&t).len()).unwrap_or(0)).sum();
+        if main_count>0{paths.retain(|f|!f.to_string_lossy().ends_with(".bak"));}
+        let mut favs:Vec<Favorite>=Vec::new();
+        for f in &paths{if let Ok(t)=read_bookmarks_text(f){favs.extend(parse_chrome_bookmarks(&t));}}
+        let count=dedupe_favorites(favs).len();
+        if count==0{continue;}
+        let folder=dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
+        // Nome de exibicao do Local State da base pai (ex.: "Diego (Profile 4)").
+        let mut profile=folder.clone();
+        if let Some(parent)=dir.parent(){
+            for (f,display) in local_state_profiles(&parent.to_path_buf()){
+                if f==folder&&!display.is_empty()&&display!=folder{profile=format!("{display} ({folder})");}
+            }
         }
-        bookmark_files_under(base,0,&mut files);
+        out.push(ImportSource{id:id.into(),name:name.into(),profile,kind:ImportKind::Chromium,path:paths[0].clone(),paths,profile_dir:dir,favorite_count:count});
     }
-    let mut best:Option<ImportSource>=None;
-    for path in files{
-        let count=read_bookmarks_text(&path).map(|t|parse_chrome_bookmarks(&t).len()).unwrap_or(0);
-        let dir=path.parent().map(|x|x.to_path_buf()).unwrap_or_default();
-        let profile=dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
-        let src=ImportSource{id:id.into(),name:name.into(),profile,kind:ImportKind::Chromium,path:path.clone(),profile_dir:dir,favorite_count:count};
-        let better=match &best{None=>true,Some(b)=>{
-            count>b.favorite_count || (count==b.favorite_count && path.file_name().map(|n|n=="Bookmarks").unwrap_or(false) && b.path.file_name().map(|n|n!="Bookmarks").unwrap_or(true))
-        }};
-        if better{best=Some(src);}
-    }
-    best
+    out.sort_by_key(|x|std::cmp::Reverse(x.favorite_count));
+    out
 }
 fn firefox_sources(roaming:&PathBuf)->Vec<ImportSource>{
     let base=roaming.join("Mozilla").join("Firefox").join("Profiles"); let mut out=Vec::new();
     if let Ok(rd)=fs::read_dir(&base){let mut dirs:Vec<_>=rd.flatten().map(|e|e.path()).filter(|p|p.is_dir()).collect();dirs.sort();
         for dir in dirs{let path=dir.join("places.sqlite");if path.is_file(){
             let count=parse_firefox_bookmarks(&path).map(|v|v.len()).unwrap_or(0);
-            out.push(ImportSource{id:"firefox".into(),name:"Firefox".into(),profile:dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default(),kind:ImportKind::Firefox,path,profile_dir:dir,favorite_count:count});
+            out.push(ImportSource{id:"firefox".into(),name:"Firefox".into(),profile:dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default(),kind:ImportKind::Firefox,paths:vec![path.clone()],path,profile_dir:dir,favorite_count:count});
         }}
     }
     out.sort_by_key(|s|std::cmp::Reverse(s.favorite_count)); out.truncate(1); out
@@ -531,19 +564,20 @@ pub fn detect_import_sources_extra(local:&PathBuf,roaming:&PathBuf,user:&PathBuf
         for rel in &rels{let b=join_rel(root,rel);if b.is_dir()&&!bases.contains(&b){bases.push(b);}}
       }
       for (eid,b) in extra{if eid==id&&b.is_dir()&&!bases.contains(b){bases.push(b.clone());}}
-      if let Some(s)=chromium_source_bases(id,name,&bases){out.push(s);}
+      let mut found=chromium_sources_bases(id,name,&bases);
+      if id=="chrome"{out.append(&mut found);} // cada perfil do Chrome na lista
+      else if let Some(s)=found.into_iter().next(){out.push(s);}
     }
     for r in &roamings{out.extend(firefox_sources(r));}
-    out.sort_by_key(|s|std::cmp::Reverse(s.favorite_count));
-    // mantem ordem Chrome/Edge/Brave/Firefox/IE: reordena estavel por id conhecido
+    // Ordem Chrome (perfis por contagem), Edge, Brave, Firefox, IE.
     let rank=|id:&str|match id{"chrome"=>0,"edge"=>1,"brave"=>2,"firefox"=>3,_=>4};
-    out.sort_by_key(|s|rank(&s.id));
-    out.dedup_by(|a,b|a.id==b.id);
+    out.sort_by(|a,b|rank(&a.id).cmp(&rank(&b.id)).then(b.favorite_count.cmp(&a.favorite_count)));
+    out.dedup_by(|a,b|a.id==b.id&&a.profile_dir==b.profile_dir);
     let mut best_ie:Option<ImportSource>=None;
     for u in &users{
         let fav=u.join("Favorites");
         if fav.is_dir(){let count=ie_favorites(&fav).len();if count>0&&best_ie.as_ref().map(|b|count>b.favorite_count).unwrap_or(true){
-            best_ie=Some(ImportSource{id:"ie".into(),name:"Internet Explorer (favoritos antigos)".into(),profile:String::new(),kind:ImportKind::InternetExplorer,path:fav.clone(),profile_dir:fav,favorite_count:count});}}
+            best_ie=Some(ImportSource{id:"ie".into(),name:"Internet Explorer (favoritos antigos)".into(),profile:String::new(),kind:ImportKind::InternetExplorer,paths:vec![fav.clone()],path:fav.clone(),profile_dir:fav,favorite_count:count});}}
     }
     if let Some(s)=best_ie{out.push(s);}
     out
@@ -684,7 +718,12 @@ pub fn parse_firefox_bookmarks(path:&PathBuf)->Result<Vec<Favorite>,String>{
 }
 fn source_favorites(src:&ImportSource)->Result<Vec<Favorite>,String>{
     match src.kind{
-        ImportKind::Chromium=>Ok(parse_chrome_bookmarks(&read_bookmarks_text(&src.path)?)),
+        ImportKind::Chromium=>{
+            let mut favs:Vec<Favorite>=Vec::new();
+            let paths=if src.paths.is_empty(){vec![src.path.clone()]}else{src.paths.clone()};
+            for f in &paths{favs.extend(parse_chrome_bookmarks(&read_bookmarks_text(f)?));}
+            Ok(dedupe_favorites(favs))
+        }
         ImportKind::Firefox=>parse_firefox_bookmarks(&src.path),
         ImportKind::InternetExplorer=>Ok(ie_favorites(&src.path)),
     }
@@ -740,7 +779,7 @@ pub fn import_from_source(src:&ImportSource,opt:ImportOptions)->Result<ImportRes
     if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);}
     if opt.history{result.history=merge_history(source_history(src));}
     if opt.search_engine{if let Some(t)=source_search_engine(src){let mut s=load_settings();s.search_engine=t;save_settings(&s);result.search_engine=true;}}
-    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=4;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
+    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=5;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
     Ok(result)
 }
 pub fn import_chrome_favorites()->Result<usize,String>{
@@ -819,6 +858,31 @@ mod import_tests{
         assert!(text.contains("<usuario>"));assert!(!text.contains("Segredo"));
         let mut lines=Vec::new();diag_candidate(&mut lines,"Google Chrome",&root.join("Users/Segredo/AppData/Local/Google/Chrome/User Data"));
         assert!(lines.iter().any(|x|x.contains("zero favoritos")));assert!(!lines.join("\n").contains("Segredo"));
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn chrome_profile4_account_bookmarks_all_profiles_listed(){
+        // Regressao Diego: log conferia Default,1,2,3,5,6,7 sem Bookmarks e
+        // pulava o Profile 4; favoritos da conta ficam em AccountBookmarks.
+        let root=std::env::temp_dir().join(format!("lua-chrome-p4-{}",now()));
+        let chrome=root.join("local/Google/Chrome/User Data");
+        for n in ["Default","Profile 1","Profile 2","Profile 3","Profile 5","Profile 6","Profile 7"]{
+            fs::create_dir_all(chrome.join(n)).unwrap();
+        }
+        fs::create_dir_all(chrome.join("Profile 4")).unwrap();
+        fs::write(chrome.join("Profile 4/AccountBookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a.example"},{"name":"Pasta","type":"folder","children":[{"name":"B","type":"url","url":"https://b.example"}]}]}}}"#).unwrap();
+        fs::write(chrome.join("Profile 1/Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"C","type":"url","url":"https://c.example"}]}}}"#).unwrap();
+        fs::write(chrome.join("Local State"),r#"{"profile":{"info_cache":{"Default":{"name":"Pessoa"},"Profile 4":{"name":"Diego"}}}}"#).unwrap();
+        let src=detect_import_sources_in(&root.join("local"),&root.join("roaming"),&root.join("user"));
+        let chromes:Vec<_>=src.iter().filter(|x|x.id=="chrome").collect();
+        assert_eq!(chromes.len(),2,"cada perfil do Chrome com favoritos entra na lista");
+        assert_eq!(chromes[0].profile,"Diego (Profile 4)");
+        assert_eq!(chromes[0].favorite_count,2);
+        assert_eq!(chromes[1].profile,"Profile 1");
+        let favs=source_favorites(chromes[0]).unwrap();
+        assert_eq!(favs[0].title,"A");assert_eq!(favs[1].folder,"Pasta");
+        // log prova que Profile 4 foi conferido
+        let mut lines=Vec::new();diag_candidate(&mut lines,"Google Chrome",&chrome);
+        assert!(lines.iter().any(|x|x.contains("perfil conferido: Profile 4")&&x.contains("AccountBookmarks")));
         let _=fs::remove_dir_all(root);
     }
     #[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}

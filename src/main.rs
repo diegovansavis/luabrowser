@@ -2357,7 +2357,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         24 => { import_html_ui(hwnd); }
                         11 | 12 => {
                             let mut st=store::load_settings();
-                            if !st.browser_import_done { st.browser_import_prompt_version=4; store::save_settings(&st); }
+                            if !st.browser_import_done { st.browser_import_prompt_version=5; store::save_settings(&st); }
                             let _=DestroyWindow(hwnd);
                         }
                         _ => {}
@@ -4542,7 +4542,7 @@ fn main() {
         // nesta tela (importar ou Agora nao) marca a versao 2.
         {
             let st=store::load_settings();
-            let needs_prompt=!st.browser_import_done && st.browser_import_prompt_version<4;
+            let needs_prompt=!st.browser_import_done && st.browser_import_prompt_version<5;
             if needs_prompt && !store::detect_import_sources().is_empty() {
                 import_browser_ui(hwnd);
             }

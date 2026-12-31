@@ -1,6 +1,5 @@
-1. Janelas de histórico, downloads, favoritos, extensões, configurações e conta abrem no meio, escuras, com botões grandes em pílula e sem corte.
-2. Menu principal para de piscar ao passar o mouse.
-3. Conta Lua Browser com nome, e-mail, senha forte e código por e-mail.
-4. Importe do Chrome primeiro e sincronize favoritos, pastas e configurações; histórico só com sua permissão.
-5. Senhas de sites continuam só neste PC, protegidas pelo Windows.
-6. Log de erro da importação do Chrome continua disponível, sem dados pessoais.
+1. Importação do Chrome corrigida: todos os perfis são conferidos, sem pular nenhum, inclusive o Profile 4.
+2. Favoritos da conta Google (arquivo AccountBookmarks) agora são lidos junto com os do aparelho.
+3. Cada perfil do Chrome aparece na lista com nome e quantidade de favoritos para você escolher.
+4. Importar mantém ordem e pastas dos favoritos na barra.
+5. Log de erro da importação mostra cada perfil conferido, sem dados pessoais.
