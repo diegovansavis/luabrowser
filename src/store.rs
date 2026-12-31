@@ -39,6 +39,8 @@ fn write_json<T: Serialize>(name: &str, v: &T) {
 pub struct Favorite {
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub folder: String,
 }
 
 pub fn load_favorites() -> Vec<Favorite> {
@@ -219,12 +221,24 @@ pub struct Settings {
     pub adblock_off: Vec<String>,
     #[serde(default)]
     pub downloads_dir: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f64,
+    #[serde(default)]
+    pub high_contrast: bool,
+    #[serde(default)]
+    pub chrome_import_prompted: bool,
+    #[serde(default = "yes")]
+    pub offer_passwords: bool,
 }
 
 fn default_home() -> String { GOOGLE_HOME.into() }
 fn default_search() -> String { "https://www.google.com/search?q={q}".into() }
 fn default_zoom() -> f64 { 1.0 }
 fn yes() -> bool { true }
+fn default_language() -> String { "pt-BR".into() }
+fn default_font_scale() -> f64 { 1.0 }
 
 impl Default for Settings {
     fn default() -> Self {
@@ -245,17 +259,101 @@ impl Default for Settings {
             adblock: true,
             adblock_off: Vec::new(),
             downloads_dir: String::new(),
+            language: default_language(),
+            font_scale: 1.0,
+            high_contrast: false,
+            chrome_import_prompted: false,
+            offer_passwords: true,
         }
     }
 }
 
 pub fn load_settings() -> Settings {
-    read_json("settings.json")
+    let mut s: Settings = read_json("settings.json");
+    s.show_favbar = true; // barra de favoritos sempre aberta (pedido do Diego)
+    s
 }
 
 pub fn save_settings(s: &Settings) {
-    write_json("settings.json", s);
+    let mut c = s.clone(); c.show_favbar = true;
+    write_json("settings.json", &c);
 }
+
+
+// ---------------------------------------------------------------- favoritos importados / pastas
+pub fn chrome_bookmarks_path() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("Google").join("Chrome").join("User Data");
+    let mut candidates = vec![base.join("Default").join("Bookmarks")];
+    if let Ok(rd) = fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("Profile ") { candidates.push(e.path().join("Bookmarks")); }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+fn collect_chrome(node: &serde_json::Value, folder: &str, out: &mut Vec<Favorite>) {
+    let typ = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if typ == "url" {
+        if let Some(url) = node.get("url").and_then(|v| v.as_str()) {
+            if url.starts_with("http://") || url.starts_with("https://") {
+                out.push(Favorite{title:if name.is_empty(){url.into()}else{name.into()},url:url.into(),folder:folder.into()});
+            }
+        }
+        return;
+    }
+    let next = if folder.is_empty() { name.to_string() } else if name.is_empty() { folder.to_string() } else { format!("{folder} / {name}") };
+    if let Some(children)=node.get("children").and_then(|v|v.as_array()) {
+        for c in children { collect_chrome(c,&next,out); }
+    }
+}
+pub fn parse_chrome_bookmarks(text:&str)->Vec<Favorite>{
+    let Ok(v)=serde_json::from_str::<serde_json::Value>(text) else{return Vec::new()};
+    let mut out=Vec::new();
+    if let Some(bar)=v.pointer("/roots/bookmark_bar") {
+        if let Some(children)=bar.get("children").and_then(|x|x.as_array()) {
+            for c in children { collect_chrome(c,"", &mut out); }
+        }
+    }
+    out
+}
+pub fn import_chrome_favorites()->Result<usize,String>{
+    let path=chrome_bookmarks_path().ok_or("Chrome nao encontrado neste PC")?;
+    let text=fs::read_to_string(path).map_err(|e|e.to_string())?;
+    Ok(merge_favorites(parse_chrome_bookmarks(&text)))
+}
+pub fn parse_bookmarks_html(text:&str)->Vec<Favorite>{
+    let mut out=Vec::new(); let low=text.to_lowercase(); let mut pos=0;
+    while let Some(i)=low[pos..].find("href=\"") {
+        let start=pos+i+6; let Some(end)=text[start..].find('"') else{break};
+        let url=&text[start..start+end];
+        let after=&text[start+end..]; let title=after.split('>').nth(1).and_then(|x|x.split('<').next()).unwrap_or(url).trim();
+        if url.starts_with("http") { out.push(Favorite{title:if title.is_empty(){url.into()}else{title.into()},url:url.into(),folder:String::new()}); }
+        pos=start+end+1;
+    } out
+}
+pub fn merge_favorites(imported:Vec<Favorite>)->usize{
+    let existing=load_favorites(); let mut merged=imported.clone();
+    for f in existing { if !merged.iter().any(|x|x.url==f.url && x.folder==f.folder){merged.push(f);} }
+    let added=merged.len().saturating_sub(load_favorites().len());
+    save_favorites(&merged); added.max(imported.len().min(merged.len()))
+}
+// ---------------------------------------------------------------- permissoes por site
+#[derive(Clone,Serialize,Deserialize,Default)]
+pub struct SitePermission{pub origin:String,pub kind:String,pub allow:bool}
+pub fn load_permissions()->Vec<SitePermission>{read_json("permissions.json")}
+pub fn permission_for(origin:&str,kind:&str)->Option<bool>{load_permissions().into_iter().find(|p|p.origin==origin&&p.kind==kind).map(|p|p.allow)}
+pub fn save_permission(origin:&str,kind:&str,allow:bool){let mut v=load_permissions();v.retain(|p|!(p.origin==origin&&p.kind==kind));v.push(SitePermission{origin:origin.into(),kind:kind.into(),allow});write_json("permissions.json",&v);}
+pub fn clear_permissions(){let _=fs::remove_file(data_dir().join("permissions.json"));}
+// ---------------------------------------------------------------- senhas locais (DPAPI no Windows)
+#[derive(Clone,Serialize,Deserialize)]
+pub struct SavedPassword{pub origin:String,pub username:String,pub secret_b64:String}
+pub fn load_passwords()->Vec<SavedPassword>{read_json("passwords.json")}
+pub fn save_password_entry(origin:&str,username:&str,secret_b64:&str){let mut v=load_passwords();v.retain(|p|!(p.origin==origin&&p.username==username));v.push(SavedPassword{origin:origin.into(),username:username.into(),secret_b64:secret_b64.into()});write_json("passwords.json",&v);}
+pub fn remove_password(origin:&str,username:&str){let mut v=load_passwords();v.retain(|p|!(p.origin==origin&&p.username==username));write_json("passwords.json",&v);}
+#[cfg(test)]
+mod import_tests{use super::*;#[test]fn chrome_bar_order_folder(){let j=r#"{"roots":{"bookmark_bar":{"children":[{"name":"A","type":"url","url":"https://a.example"},{"name":"Pasta","type":"folder","children":[{"name":"B","type":"url","url":"https://b.example"}]}]}}}"#;let f=parse_chrome_bookmarks(j);assert_eq!(f.len(),2);assert_eq!(f[0].title,"A");assert_eq!(f[1].folder,"Pasta");}#[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}}
 
 // ---------------------------------------------------------------- sessoes
 // Abas abertas na ultima saida (restore_session).

@@ -13,7 +13,7 @@ use webview2_com::{
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     HistoryChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler, WebMessageReceivedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler,
 };
@@ -106,6 +106,7 @@ fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Enviro
         // extensao nao tem onde aparecer: limite real do motor.
         opts.set_are_browser_extensions_enabled(true);
         opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection".into());
+        let lang=store::load_settings().language; if !lang.is_empty(){opts.set_language(lang);}
     }
     let opts_com: ICoreWebView2EnvironmentOptions = opts.into();
     let udf_w = crate::wide(&udf.to_string_lossy());
@@ -267,6 +268,8 @@ impl Browser {
         };
 
         wire_events(&webview, id, bptr);
+        wire_permissions(&webview, hwnd);
+        wire_passwords(&webview, hwnd, private);
 
         // atalhos de navegador: teclas com Ctrl apertadas com a pagina em foco
         // chegam aqui; repassamos para a janela principal via mensagem.
@@ -338,6 +341,7 @@ impl Browser {
             let _ = unsafe { settings.SetIsBuiltInErrorPageEnabled(false) };
             let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(true) };
             let _ = unsafe { settings.SetAreHostObjectsAllowed(false) };
+            let _ = unsafe { settings.SetIsWebMessageEnabled(true) };
         }
 
         // zoom padrao das configuracoes
@@ -358,6 +362,12 @@ impl Browser {
             std::mem::forget(h);
         }
 
+        {
+            let st=&self.settings;
+            let script=format!("document.documentElement.lang='{}';document.documentElement.style.fontSize='{}%';{}",st.language,(st.font_scale*100.0).round() as i32,if st.high_contrast{"document.documentElement.style.filter='contrast(1.25)';"}else{""});
+            let h=AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_id:String|Ok(())));
+            let wv_js=wide(&script);let _=unsafe{webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wv_js.as_ptr()),&h)};std::mem::forget(h);
+        }
         // escudo: bloqueia pedido de rede de anuncio antes de baixar
         if self.settings.adblock {
             wire_adblock(&webview, id, bptr);
@@ -1169,4 +1179,53 @@ pub fn print_active(b: &Browser) {
             std::mem::forget(h);
         }
     }
+}
+
+pub fn open_devtools(b:&Browser){if let Some(t)=b.active_tab(){if let Some(w)=&t.webview{let _=unsafe{w.OpenDevToolsWindow()};}}}
+fn origin_of(url:&str)->String{let mut parts=url.splitn(3,"/");let scheme=parts.next().unwrap_or("");let _=parts.next();let host=parts.next().unwrap_or("").split('/').next().unwrap_or("");format!("{scheme}//{host}")}
+fn wire_permissions(webview:&ICoreWebView2,hwnd:HWND){
+ let h=PermissionRequestedEventHandler::create(Box::new(move|_wv:Option<ICoreWebView2>,args:Option<ICoreWebView2PermissionRequestedEventArgs>|{
+  let Some(a)=args else{return Ok(())};unsafe{
+   let mut uri=PWSTR::null();let _=a.Uri(&mut uri);let url=take_pwstr(uri);let origin=origin_of(&url);
+   let mut kind=COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;let _=a.PermissionKind(&mut kind);
+   let name=match kind{COREWEBVIEW2_PERMISSION_KIND_MICROPHONE=>"microfone",COREWEBVIEW2_PERMISSION_KIND_CAMERA=>"camera",COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION=>"localizacao",COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS=>"notificacoes",COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ=>"ler area de transferencia",_=>"permissao"};
+   let allow=match store::permission_for(&origin,name){Some(v)=>v,None=>{
+     let msg=wide(&format!("O site {origin} pede permissao: {name}.\n\nPermitir e lembrar para este site?"));
+     let r=windows::Win32::UI::WindowsAndMessaging::MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),windows::core::w!("Permissao do site"),windows::Win32::UI::WindowsAndMessaging::MB_YESNO|windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION).0;
+     let v=r==windows::Win32::UI::WindowsAndMessaging::IDYES.0 as i32;store::save_permission(&origin,name,v);v}};
+   let _=a.SetState(if allow{COREWEBVIEW2_PERMISSION_STATE_ALLOW}else{COREWEBVIEW2_PERMISSION_STATE_DENY});
+  }Ok(())
+ }));
+ let mut tok=0i64;let _=unsafe{webview.add_PermissionRequested(&h,&mut tok)};std::mem::forget(h);
+}
+fn b64_encode(data:&[u8])->String{const T:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let mut o=String::new();for c in data.chunks(3){let b=[c[0],*c.get(1).unwrap_or(&0),*c.get(2).unwrap_or(&0)];o.push(T[(b[0]>>2)as usize]as char);o.push(T[(((b[0]&3)<<4)|(b[1]>>4))as usize]as char);o.push(if c.len()>1{T[(((b[1]&15)<<2)|(b[2]>>6))as usize]as char}else{'='});o.push(if c.len()>2{T[(b[2]&63)as usize]as char}else{'='});}o}
+fn b64_decode(s:&str)->Vec<u8>{let mut vals=Vec::new();for ch in s.bytes(){let v=match ch{b'A'..=b'Z'=>ch-b'A',b'a'..=b'z'=>ch-b'a'+26,b'0'..=b'9'=>ch-b'0'+52,b'+'=>62,b'/'=>63,_=>continue};vals.push(v);}let mut o=Vec::new();for c in vals.chunks(4){if c.len()>=2{o.push((c[0]<<2)|(c[1]>>4));}if c.len()>=3{o.push(((c[1]&15)<<4)|(c[2]>>2));}if c.len()>=4{o.push(((c[2]&3)<<6)|c[3]);}}o}
+fn dpapi(data:&[u8],protect:bool)->Option<Vec<u8>>{
+ use windows::Win32::Security::Cryptography::{CryptProtectData,CryptUnprotectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN};
+ unsafe{let input=CRYPT_INTEGER_BLOB{cbData:data.len()as u32,pbData:data.as_ptr()as *mut u8};let mut output=CRYPT_INTEGER_BLOB::default();
+ let ok=if protect{CryptProtectData(&input,PCWSTR::null(),None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output)}else{CryptUnprotectData(&input,None,None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output)};
+ if ok.is_err(){return None;}let v=std::slice::from_raw_parts(output.pbData,output.cbData as usize).to_vec();windows::Win32::System::Com::CoTaskMemFree(Some(output.pbData as *const c_void));Some(v)}
+}
+fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
+ if private{return;}
+ let script=r#"(function(){if(window.__luaPw)return;window.__luaPw=1;function send(o){try{chrome.webview.postMessage(JSON.stringify(o))}catch(e){}}
+ send({t:'fill',origin:location.origin});
+ document.addEventListener('submit',function(){var p=document.querySelector('input[type=password]');if(!p||!p.value)return;var u=document.querySelector('input[type=email],input[name*=user i],input[name*=login i],input[type=text]');send({t:'save',origin:location.origin,username:u?u.value:'',password:p.value});},true);})();"#;
+ let h=AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_id:String|Ok(())));
+ let wv=wide(script);let _=unsafe{webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wv.as_ptr()),&h)};std::mem::forget(h);
+ let mh=WebMessageReceivedEventHandler::create(Box::new(move|wv:Option<ICoreWebView2>,args:Option<ICoreWebView2WebMessageReceivedEventArgs>|{
+  let Some(a)=args else{return Ok(())};let mut msg=PWSTR::null();if unsafe{a.TryGetWebMessageAsString(&mut msg)}.is_err(){return Ok(());}
+  let text=take_pwstr(msg);let Ok(v)=serde_json::from_str::<serde_json::Value>(&text)else{return Ok(())};
+  let origin=v.get("origin").and_then(|x|x.as_str()).unwrap_or("").to_string();
+  match v.get("t").and_then(|x|x.as_str()).unwrap_or("") {
+   "save"=>{if store::load_settings().offer_passwords{let user=v.get("username").and_then(|x|x.as_str()).unwrap_or("").to_string();let pass=v.get("password").and_then(|x|x.as_str()).unwrap_or("").to_string();
+     if !pass.is_empty(){unsafe{let m=wide(&format!("Salvar senha de {origin} neste PC?\n\nFica protegida pelo Windows (DPAPI), so neste usuario."));let r=windows::Win32::UI::WindowsAndMessaging::MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),windows::core::w!("Salvar senha"),windows::Win32::UI::WindowsAndMessaging::MB_YESNO|windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION).0;
+     if r==windows::Win32::UI::WindowsAndMessaging::IDYES.0 as i32{if let Some(enc)=dpapi(pass.as_bytes(),true){store::save_password_entry(&origin,&user,&b64_encode(&enc));}}}}}}
+   "fill"=>{if let Some(entry)=store::load_passwords().into_iter().find(|p|p.origin==origin){if let Some(dec)=dpapi(&b64_decode(&entry.secret_b64),false){let pass=String::from_utf8_lossy(&dec).to_string();
+     let js=format!("(function(){{var p=document.querySelector('input[type=password]');var u=document.querySelector('input[type=email],input[name*=user i],input[name*=login i],input[type=text]');if(u&&!u.value)u.value={};if(p&&!p.value)p.value={};}})();",serde_json::to_string(&entry.username).unwrap_or_default(),serde_json::to_string(&pass).unwrap_or_default());
+     if let Some(w)=wv{let h=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_j:String|Ok(())));let wvjs=wide(&js);let _=unsafe{w.ExecuteScript(PCWSTR(wvjs.as_ptr()),&h)};std::mem::forget(h);}}}}
+   _=>{}
+  }Ok(())
+ }));
+ let mut tok=0i64;let _=unsafe{webview.add_WebMessageReceived(&mh,&mut tok)};std::mem::forget(mh);
 }
