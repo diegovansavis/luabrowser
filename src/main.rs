@@ -1013,7 +1013,7 @@ fn browser_ptr(hwnd: HWND) -> Option<*mut Browser> {
 fn resolve_input(b: &Browser, text: &str) -> String {
     let t = text.trim();
     if t.is_empty() {
-        return b.settings.home.clone();
+        return store::effective_home(&b.settings.home);
     }
     if t.contains("://") || t.starts_with("about:") || t.starts_with("data:") || t.starts_with("file:") {
         return tab::normalize_url(t);
@@ -2433,7 +2433,7 @@ fn handle_click(hwnd: HWND, b: &mut Browser, l: &Layout, pt: POINT) {
             B_BACK => if let Some(t) = b.active_tab() { t.back(); }
             B_FWD => if let Some(t) = b.active_tab() { t.forward(); }
             B_RELOAD => if let Some(t) = b.active_tab() { t.reload(); }
-            B_HOME => { let h = b.settings.home.clone(); navigate_active(b, &h); }
+            B_HOME => { let h = store::effective_home(&b.settings.home); navigate_active(b, &h); }
             B_FAV => toggle_favorite(b),
             B_DL => open_list_window(hwnd, 2),
             B_MENU => show_menu(hwnd, b),
@@ -3342,6 +3342,9 @@ fn default_window_rect() -> (i32, i32, i32, i32) {
 }
 
 fn main() {
+    // o instalador abre o navegador com este argumento no fim da
+    // instalacao; abertura comum e reinicio de atualizacao nao o trazem
+    let post_install_arg = store::has_post_install_arg(std::env::args());
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     // instalou/atualizou: log da versão antiga não fica parecendo erro novo
     {
@@ -3359,6 +3362,8 @@ fn main() {
         let mtx = CreateMutexW(None, true, w!("VelozBrowserMutex"));
         if let Ok(h) = mtx {
             if GetLastError() == ERROR_ALREADY_EXISTS {
+                // ja aberto: so traz para frente, sem consumir o
+                // marcador pos-instalacao (ele vale na proxima abertura)
                 let _ = CloseHandle(h);
                 unsafe {
                     if let Ok(existing) = FindWindowW(w!("VelozBrowserMain"), PCWSTR::null()) {
@@ -3468,22 +3473,38 @@ fn main() {
 
         layout_controls(hwnd);
 
-        // sessão anterior ou aba inicial; reinício de atualização reabre
-        // as abas mesmo com a opção de restaurar desligada
+        // Primeira abertura depois de instalar (argumento do instalador
+        // ou marcador de uso unico que ele gravou, para valer mesmo se a
+        // pessoa desmarcar "abrir agora" e abrir depois na mao): abre
+        // direto no Google, mesmo com sessao antiga deixada na pasta de
+        // dados, sem apagar favoritos, historico nem configuracoes.
+        // Abertura comum restaura a sessao; reinicio de atualizacao
+        // automatica tambem, sem atropelar com o Google. Sem sessao,
+        // abre na pagina inicial configurada (padrao Google, escolha da
+        // pessoa valendo nas proximas aberturas).
         let sess = store::load_session();
         let update_restart = store::take_update_restart();
-        if ((*bptr).settings.restore_session || update_restart) && !sess.tabs.is_empty() {
-            for t in sess.tabs.iter().take(12) {
-                (*bptr).open_tab(&t.url, false);
+        let post_install = store::take_post_install_marker() || post_install_arg;
+        match store::startup_action(
+            post_install,
+            update_restart,
+            (*bptr).settings.restore_session,
+            !sess.tabs.is_empty(),
+            &(*bptr).settings.home.clone(),
+        ) {
+            store::StartupAction::PostInstallGoogle => {
+                (*bptr).open_tab(store::GOOGLE_HOME, false);
             }
-            let active = sess.active.min((*bptr).tabs.len().saturating_sub(1));
-            (*bptr).activate(active);
-        } else {
-            // Primeira abertura (sem sessão para restaurar) abre direto na
-            // página inicial configurada. O padrão é o Google; se a pessoa
-            // trocar a página inicial nas configurações, a escolha dela vale.
-            let home = (*bptr).settings.home.clone();
-            (*bptr).open_tab(&home, false);
+            store::StartupAction::RestoreSession => {
+                for t in sess.tabs.iter().take(12) {
+                    (*bptr).open_tab(&t.url, false);
+                }
+                let active = sess.active.min((*bptr).tabs.len().saturating_sub(1));
+                (*bptr).activate(active);
+            }
+            store::StartupAction::Home(home) => {
+                (*bptr).open_tab(&home, false);
+            }
         }
 
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });

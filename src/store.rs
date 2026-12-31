@@ -174,11 +174,18 @@ pub fn dl_label(path: &str) -> String {
 
 // ---------------------------------------------------------------- ajustes
 
+/// Página inicial padrão do VelozBrowser.
+pub const GOOGLE_HOME: &str = "https://www.google.com/";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default = "default_home")]
     pub home: String,
+    #[serde(default = "yes")]
     pub restore_session: bool,
+    #[serde(default)]
     pub do_not_track: bool,
+    #[serde(default)]
     pub block_popups: bool,
     #[serde(default)]
     pub win_x: i32,
@@ -206,6 +213,7 @@ pub struct Settings {
     pub downloads_dir: String,
 }
 
+fn default_home() -> String { GOOGLE_HOME.into() }
 fn default_search() -> String { "https://www.google.com/search?q={q}".into() }
 fn default_zoom() -> f64 { 1.0 }
 fn yes() -> bool { true }
@@ -213,7 +221,7 @@ fn yes() -> bool { true }
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            home: "https://www.google.com/".into(),
+            home: default_home(),
             restore_session: true,
             do_not_track: false,
             block_popups: false,
@@ -279,4 +287,150 @@ pub fn take_update_restart() -> bool {
 
 pub fn load_session() -> Session {
     read_json("session.json")
+}
+
+// ---------------------------------------------------------------- abertura
+// Depois de instalar pelo instalador pequeno, a primeira abertura abre
+// direto no Google, mesmo que a desinstalacao anterior tenha deixado
+// sessao, favoritos e configuracoes na pasta de dados. Isso e uma
+// abertura so: nada e apagado, a pagina inicial escolhida continua
+// gravada e a sessao antiga continua no disco ate o fechamento normal
+// gravar a sessao nova. A atualizacao automatica nao passa pelo
+// instalador, nao cria este marcador e reabre restaurando as abas.
+
+/// Argumento que so o instalador passa ao abrir o navegador no fim da
+/// instalacao (reserva caso o marcador em arquivo nao possa ser gravado).
+pub const POST_INSTALL_ARG: &str = "--pos-instalacao";
+
+/// Primeira linha do marcador gravado pelo instalador em
+/// %LOCALAPPDATA%\VelozBrowser\pos-instalacao.flag. O formato e estavel
+/// entre versoes: instalador de uma versao e programa de outra se
+/// entendem, e arquivo com outro conteudo nao e aceito.
+pub const POST_INSTALL_MARKER_TOKEN: &str = "velozbrowser-pos-instalacao-v1";
+
+pub fn has_post_install_arg<I: IntoIterator<Item = String>>(args: I) -> bool {
+    args.into_iter().any(|a| a == POST_INSTALL_ARG)
+}
+
+pub fn is_valid_post_install_marker(content: &str) -> bool {
+    content.lines().next().map(|l| l.trim()) == Some(POST_INSTALL_MARKER_TOKEN)
+}
+
+/// Consome o marcador pos-instalacao (uso unico). Marcador invalido
+/// tambem e removido, para arquivo estranho nao ficar forcando a
+/// abertura no Google nas proximas vezes.
+pub fn take_post_install_marker() -> bool {
+    let p = data_dir().join("pos-instalacao.flag");
+    let Ok(content) = fs::read_to_string(&p) else {
+        return false;
+    };
+    let valid = is_valid_post_install_marker(&content);
+    let _ = fs::remove_file(&p);
+    valid
+}
+
+/// Pagina inicial que vale na abertura comum: a escolha da pessoa, ou o
+/// Google quando ela esta vazia (padrao de fabrica).
+pub fn effective_home(configured: &str) -> String {
+    let home = configured.trim();
+    if home.is_empty() {
+        GOOGLE_HOME.into()
+    } else {
+        home.into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupAction {
+    /// Primeira abertura depois de instalar: uma aba no Google.
+    PostInstallGoogle,
+    /// Reabrir as abas salvas (abertura comum ou reinicio de atualizacao).
+    RestoreSession,
+    /// Abrir na pagina inicial configurada (padrao: Google).
+    Home(String),
+}
+
+/// Decide a primeira tela sem tocar em nenhum dado salvo. O
+/// pos-instalacao ganha da sessao antiga e ate de um reinicio de
+/// atualizacao pendente; sem ele, a atualizacao automatica sempre
+/// restaura as abas, mesmo com "restaurar abas ao abrir" desligado.
+pub fn startup_action(
+    post_install: bool,
+    update_restart: bool,
+    restore_session: bool,
+    has_saved_tabs: bool,
+    configured_home: &str,
+) -> StartupAction {
+    if post_install {
+        StartupAction::PostInstallGoogle
+    } else if (restore_session || update_restart) && has_saved_tabs {
+        StartupAction::RestoreSession
+    } else {
+        StartupAction::Home(effective_home(configured_home))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pos_instalacao_abre_google_mesmo_com_sessao_antiga() {
+        // reinstalou com abas antigas salvas (YouTube, Example) e ate
+        // com pagina inicial trocada: abre no Google, uma vez so
+        assert_eq!(
+            startup_action(true, false, true, true, "https://example.com/"),
+            StartupAction::PostInstallGoogle
+        );
+        assert_eq!(
+            startup_action(true, true, true, true, GOOGLE_HOME),
+            StartupAction::PostInstallGoogle
+        );
+        assert_eq!(GOOGLE_HOME, "https://www.google.com/");
+    }
+
+    #[test]
+    fn atualizacao_automatica_preserva_as_abas() {
+        // reinicio de atualizacao nao e pos-instalacao: restaura as
+        // abas mesmo com a opcao de restaurar desligada
+        assert_eq!(
+            startup_action(false, true, false, true, GOOGLE_HOME),
+            StartupAction::RestoreSession
+        );
+        assert_eq!(
+            startup_action(false, false, true, true, GOOGLE_HOME),
+            StartupAction::RestoreSession
+        );
+    }
+
+    #[test]
+    fn abertura_comum_respeita_pagina_inicial_escolhida() {
+        assert_eq!(
+            startup_action(false, false, false, true, "https://example.com/"),
+            StartupAction::Home("https://example.com/".into())
+        );
+        assert_eq!(
+            startup_action(false, false, true, false, ""),
+            StartupAction::Home(GOOGLE_HOME.into())
+        );
+        assert_eq!(effective_home("  "), GOOGLE_HOME);
+        assert_eq!(Settings::default().home, GOOGLE_HOME);
+    }
+
+    #[test]
+    fn marcador_pos_instalacao_so_vale_no_formato_do_instalador() {
+        assert!(is_valid_post_install_marker(
+            "velozbrowser-pos-instalacao-v1\r\n1.4.5\r\n"
+        ));
+        assert!(!is_valid_post_install_marker("1"));
+        assert!(!is_valid_post_install_marker(""));
+        assert!(!is_valid_post_install_marker(
+            "velozbrowser-pos-instalacao-v2"
+        ));
+        assert!(has_post_install_arg([
+            "velozbrowser.exe".to_string(),
+            "--pos-instalacao".to_string()
+        ]));
+        assert!(!has_post_install_arg(["velozbrowser.exe".to_string()]));
+    }
 }

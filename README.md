@@ -28,7 +28,7 @@ O VelozBrowser bloqueia anúncios e rastreadores com listas abertas mantidas pel
 
 ## Instalador e Atualização
 
-- **Instalador pequeno** (Inno Setup, por usuário, sem pedir administrador): compilado uma vez só, baixa a versão mais nova direto do GitHub na hora de instalar (com conferência de tamanho e SHA-256) e instala em `%LOCALAPPDATA%\Programs\VelozBrowser`, com atalho em Programas e (opcional) área de trabalho.
+- **Instalador pequeno** (Inno Setup, por usuário, sem pedir administrador): compilado uma vez só, baixa a versão mais nova direto do GitHub na hora de instalar (com conferência de tamanho e SHA-256) e instala em `%LOCALAPPDATA%\Programs\VelozBrowser`, com atalho em Programas e (opcional) área de trabalho. A primeira abertura depois de instalar abre direto no Google (página inicial padrão), mesmo com sessão antiga deixada na pasta de dados, sem apagar favoritos, histórico nem configurações; a página inicial escolhida nas configurações continua valendo nas aberturas seguintes.
 - **Atualização automática delta**: ao abrir e enquanto o navegador está aberto, puxa do GitHub somente os arquivos novos ou alterados, instala em silêncio e reabre sozinho na versão nova preservando abas, favoritos, histórico e configurações.
 
 ## Requisitos

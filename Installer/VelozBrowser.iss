@@ -1,6 +1,6 @@
 #define MyAppName "VelozBrowser"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.4"
+  #define MyAppVersion "1.4.5"
 #endif
 #define MyAppPublisher "VelozBrowser"
 #define MyAppExeName "velozbrowser.exe"
@@ -54,9 +54,12 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+; so o marcador pos-instalacao: favoritos, historico e configuracoes
+; da pasta de dados nao sao apagados na desinstalacao
+Type: files; Name: "{localappdata}\VelozBrowser\pos-instalacao.flag"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Abrir o {#MyAppName} agora"; Flags: shellexec nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--pos-instalacao"; Description: "Abrir o {#MyAppName} agora"; Flags: shellexec nowait postinstall skipifsilent
 
 [Code]
 var
@@ -127,6 +130,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
+  DataDir: String;
 begin
   if CurStep = ssInstall then
   begin
@@ -135,9 +139,20 @@ begin
   end
   else if CurStep = ssPostInstall then
   begin
+    { Arquivos ja instalados, antes da tela final abrir o navegador:
+      grava o marcador de uso unico para a primeira abertura depois de
+      instalar abrir direto no Google, mesmo com sessao antiga deixada
+      na pasta de dados (vale tambem se desmarcar "abrir agora" e abrir
+      depois na mao). A atualizacao automatica nao roda este instalador,
+      entao nao cria marcador e reabre restaurando as abas. }
+    DataDir := ExpandConstant('{localappdata}\VelozBrowser');
+    ForceDirectories(DataDir);
+    SaveStringToFile(DataDir + '\pos-instalacao.flag',
+      'velozbrowser-pos-instalacao-v1' + #13#10 + '{#MyAppVersion}' + #13#10,
+      False);
     if WizardSilent() then
     begin
-      Exec(ExpandConstant('{app}\{#MyAppExeName}'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+      Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--pos-instalacao', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
     end;
   end;
 end;
