@@ -1,3 +1,4 @@
-1. Google Chrome volta a aparecer na importação mesmo com perfil em outro usuário, pasta aninhada, ProgramData ou navegador portátil.
-2. Favoritos do Chrome são importados para a barra sempre visível embaixo do endereço, mantendo ordem e pastas.
+1. Importação do Google Chrome ganha log de erro copiável, sem títulos, URLs ou senhas, mostrando candidatos rejeitados e o motivo.
+2. Leitura dos favoritos do Chrome tolera arquivo com marca BOM e a janela de importação volta a perguntar para quem ficou sem importar.
 3. Senhas não são importadas.
+4. Se o perfil do Chrome estiver ilegível, dá para importar o HTML exportado do Chrome direto nesta janela.

@@ -349,6 +349,96 @@ fn bookmark_files_under(base:&PathBuf,depth:usize,out:&mut Vec<PathBuf>){
         }
     }
 }
+
+fn read_bookmarks_text(path:&PathBuf)->Result<String,String>{
+    let bytes=fs::read(path).map_err(|e|format!("{} ({})",e.kind(),e.raw_os_error().unwrap_or(0)))?;
+    let bytes=if bytes.starts_with(&[0xEF,0xBB,0xBF]){&bytes[3..]}else{&bytes[..]};
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+fn sanitize_diag_path(path:&PathBuf)->String{
+    let mut text=path.to_string_lossy().replace('/',"\\");
+    for (name,label) in [("USERPROFILE","%USERPROFILE%"),("LOCALAPPDATA","%LOCALAPPDATA%"),("APPDATA","%APPDATA%")]{
+        let v=std::env::var(name).unwrap_or_default().replace('/',"\\");
+        if !v.is_empty() && text.to_lowercase().starts_with(&v.to_lowercase()){text=format!("{}{}",label,&text[v.len()..]);}
+    }
+    // Mascara qualquer outro usuario: C:\Users\<nome>\... -> C:\Users\<usuario>\...
+    let lower=text.to_lowercase();
+    if let Some(i)=lower.find("\\users\\"){
+        let start=i+7;
+        if let Some(rel)=text[start..].find('\\'){
+            let name=&text[start..start+rel];
+            if !name.is_empty() && name!="Public" && name!="<usuario>"{
+                text=format!("{}<usuario>{}",&text[..start],&text[start+rel..]);
+            }
+        }
+    }
+    text
+}
+fn diag_candidate(lines:&mut Vec<String>,browser:&str,base:&PathBuf){
+    let shown=sanitize_diag_path(base);
+    if !base.exists(){lines.push(format!("[{browser}] rejeitado: base inexistente | {shown}"));return;}
+    if !base.is_dir(){lines.push(format!("[{browser}] rejeitado: base nao e pasta | {shown}"));return;}
+    match fs::read_dir(base){
+        Err(e)=>lines.push(format!("[{browser}] rejeitado: sem leitura da pasta {} ({}) | {shown}",e.kind(),e.raw_os_error().unwrap_or(0))),
+        Ok(rd)=>{
+            let entries:Vec<_>=rd.flatten().collect();
+            lines.push(format!("[{browser}] base lida: {} itens imediatos | {shown}",entries.len()));
+        }
+    }
+    let mut files:Vec<PathBuf>=Vec::new();
+    for dir in profile_dirs(base){for n in ["Bookmarks","Bookmarks.bak"]{let f=dir.join(n);if !files.contains(&f){files.push(f);}}}
+    bookmark_files_under(base,0,&mut files);
+    if files.is_empty(){lines.push(format!("[{browser}] rejeitado: nenhum Bookmarks/Bookmarks.bak encontrado | {shown}"));return;}
+    for f in files{
+        let shown=sanitize_diag_path(&f);
+        if !f.is_file(){lines.push(format!("[{browser}] rejeitado: arquivo inexistente | {shown}"));continue;}
+        let size=fs::metadata(&f).map(|m|m.len()).unwrap_or(0);
+        match read_bookmarks_text(&f){
+            Err(e)=>lines.push(format!("[{browser}] rejeitado: leitura falhou {e} | tamanho={size} | {shown}")),
+            Ok(text)=>{
+                if text.trim().is_empty(){lines.push(format!("[{browser}] rejeitado: arquivo vazio | tamanho={size} | {shown}"));continue;}
+                if serde_json::from_str::<serde_json::Value>(&text).is_err(){lines.push(format!("[{browser}] rejeitado: JSON invalido | tamanho={size} | {shown}"));continue;}
+                let count=parse_chrome_bookmarks(&text).len();
+                if count==0{lines.push(format!("[{browser}] rejeitado: zero favoritos http/https na barra/outros | tamanho={size} | {shown}"));}
+                else{lines.push(format!("[{browser}] aceito: {count} favoritos | tamanho={size} | {shown}"));}
+            }
+        }
+    }
+}
+pub fn import_diagnostics()->String{
+    let local=env_path("LOCALAPPDATA");let roaming=env_path("APPDATA");let user=env_path("USERPROFILE");
+    #[cfg(windows)] let extra=extra_browser_bases(&user);
+    #[cfg(not(windows))] let extra:Vec<(String,PathBuf)>=Vec::new();
+    let (locals,roamings,users)=user_roots(&local,&roaming,&user);
+    let mut lines=vec![
+        "Lua Browser - log de erro da importacao (sem titulos, URLs ou senhas)".to_string(),
+        format!("LOCALAPPDATA={}",sanitize_diag_path(&local)),
+        format!("APPDATA={}",sanitize_diag_path(&roaming)),
+        format!("USERPROFILE={}",sanitize_diag_path(&user)),
+        format!("raizes locais={} roaming={} usuarios={} bases extras={}",locals.len(),roamings.len(),users.len(),extra.len()),
+    ];
+    for (id,name,rels) in [
+        ("chrome","Google Chrome",vec![vec!["Google","Chrome","User Data"],vec!["Google","Chrome"],vec!["Google","Chrome Beta","User Data"],vec!["Google","Chrome SxS","User Data"],vec!["Chromium","User Data"],vec!["Chromium"]]),
+        ("edge","Microsoft Edge",vec![vec!["Microsoft","Edge","User Data"],vec!["Microsoft","Edge"]]),
+        ("brave","Brave",vec![vec!["BraveSoftware","Brave-Browser","User Data"],vec!["BraveSoftware","Brave-Browser"]]),
+    ]{
+        let mut bases:Vec<PathBuf>=Vec::new();
+        for root in locals.iter().chain(roamings.iter()){for rel in &rels{let b=join_rel(root,rel);if !bases.contains(&b){bases.push(b);}}}
+        for (eid,b) in &extra{if eid==id&&!bases.contains(b){bases.push(b.clone());}}
+        for b in &bases{diag_candidate(&mut lines,name,b);}
+    }
+    for r in &roamings{
+        let base=r.join("Mozilla").join("Firefox").join("Profiles");
+        lines.push(format!("[Firefox] base {} | {}",if base.is_dir(){"existe"}else{"rejeitado: inexistente"},sanitize_diag_path(&base)));
+    }
+    for u in &users{
+        let fav=u.join("Favorites");
+        if fav.is_dir(){lines.push(format!("[Internet Explorer] aceito: {} favoritos | {}",ie_favorites(&fav).len(),sanitize_diag_path(&fav)));}
+    }
+    let found=detect_import_sources_extra(&local,&roaming,&user,&extra);
+    lines.push(format!("resultado: {}",if found.is_empty(){"nenhum navegador".to_string()}else{found.iter().map(|x|format!("{}={}",x.id,x.favorite_count)).collect::<Vec<_>>().join(", ")}));
+    lines.join("\n")
+}
 fn chromium_source(id:&str,name:&str,base:PathBuf)->Option<ImportSource>{
     chromium_source_bases(id,name,&[base])
 }
@@ -362,7 +452,7 @@ fn chromium_source_bases(id:&str,name:&str,bases:&[PathBuf])->Option<ImportSourc
     }
     let mut best:Option<ImportSource>=None;
     for path in files{
-        let count=fs::read_to_string(&path).map(|t|parse_chrome_bookmarks(&t).len()).unwrap_or(0);
+        let count=read_bookmarks_text(&path).map(|t|parse_chrome_bookmarks(&t).len()).unwrap_or(0);
         let dir=path.parent().map(|x|x.to_path_buf()).unwrap_or_default();
         let profile=dir.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
         let src=ImportSource{id:id.into(),name:name.into(),profile,kind:ImportKind::Chromium,path:path.clone(),profile_dir:dir,favorite_count:count};
@@ -534,7 +624,14 @@ pub fn detect_import_sources()->Vec<ImportSource>{
     let local=env_path("LOCALAPPDATA");let roaming=env_path("APPDATA");let user=env_path("USERPROFILE");
     #[cfg(windows)] let extra=extra_browser_bases(&user);
     #[cfg(not(windows))] let extra:Vec<(String,PathBuf)>=Vec::new();
-    detect_import_sources_extra(&local,&roaming,&user,&extra)
+    let found=detect_import_sources_extra(&local,&roaming,&user,&extra);
+    if !found.iter().any(|x|x.id=="chrome"){
+        static LOGGED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true,std::sync::atomic::Ordering::SeqCst){
+            crate::log::error(&format!("importacao: Google Chrome nao detectado\n{}",import_diagnostics()));
+        }
+    }
+    found
 }
 pub fn chrome_bookmarks_path()->Option<PathBuf>{detect_import_sources().into_iter().find(|s|s.id=="chrome").map(|s|s.path)}
 
@@ -580,7 +677,7 @@ pub fn parse_firefox_bookmarks(path:&PathBuf)->Result<Vec<Favorite>,String>{
 }
 fn source_favorites(src:&ImportSource)->Result<Vec<Favorite>,String>{
     match src.kind{
-        ImportKind::Chromium=>Ok(parse_chrome_bookmarks(&fs::read_to_string(&src.path).map_err(|e|e.to_string())?)),
+        ImportKind::Chromium=>Ok(parse_chrome_bookmarks(&read_bookmarks_text(&src.path)?)),
         ImportKind::Firefox=>parse_firefox_bookmarks(&src.path),
         ImportKind::InternetExplorer=>Ok(ie_favorites(&src.path)),
     }
@@ -636,7 +733,7 @@ pub fn import_from_source(src:&ImportSource,opt:ImportOptions)->Result<ImportRes
     if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);}
     if opt.history{result.history=merge_history(source_history(src));}
     if opt.search_engine{if let Some(t)=source_search_engine(src){let mut s=load_settings();s.search_engine=t;save_settings(&s);result.search_engine=true;}}
-    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=3;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
+    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=4;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
     Ok(result)
 }
 pub fn import_chrome_favorites()->Result<usize,String>{
@@ -705,6 +802,16 @@ mod import_tests{
         fs::write(port.join("Bookmarks.bak"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"C","type":"url","url":"https://c.example"}]}}}"#).unwrap();
         let src2=detect_import_sources_extra(&root.join("vazio"),&root.join("vazio2"),&root.join("Users/Diego"),&[("chrome".into(),root.join("Portable/Data"))]);
         assert!(src2.iter().any(|x|x.id=="chrome"&&x.favorite_count>=1));
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn diagnostics_sanitizes_user_and_reasons(){
+        let root=std::env::temp_dir().join(format!("lua-diag-test-{}",now()));
+        let chrome=root.join("Users/Segredo/AppData/Local/Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome).unwrap();fs::write(chrome.join("Bookmarks"),"{}").unwrap();
+        let text=sanitize_diag_path(&chrome.join("Bookmarks"));
+        assert!(text.contains("<usuario>"));assert!(!text.contains("Segredo"));
+        let mut lines=Vec::new();diag_candidate(&mut lines,"Google Chrome",&root.join("Users/Segredo/AppData/Local/Google/Chrome/User Data"));
+        assert!(lines.iter().any(|x|x.contains("zero favoritos")));assert!(!lines.join("\n").contains("Segredo"));
         let _=fs::remove_dir_all(root);
     }
     #[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}

@@ -2177,7 +2177,7 @@ fn open_list_window(owner: HWND, kind: i32) {
         }
         let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",6=>"Importar de outro navegador — Lua Browser",_=>"Downloads"};
         let wv = wide(title);
-        let (ww, wh) = (600, if kind==6{520}else{440});
+        let (ww, wh) = (600, if kind==6{560}else{440});
         // Centralizada na janela do Lua (ou na area de trabalho), nunca no canto.
         let mut area = RECT::default();
         if owner.is_invalid() || GetWindowRect(owner, &mut area).is_err() || area.right-area.left < ww {
@@ -2294,6 +2294,8 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 mk_pill_button(hwnd, open_lbl, 10, rr(24, 420, 220, 44));
                 mk_pill_button(hwnd, extra_lbl, 11, rr(260, 420, 140, 44));
                 mk_pill_button(hwnd, "Fechar", 12, rr(444, 420, 120, 44));
+                mk_pill_button(hwnd, "Copiar log de erro", 23, rr(24, 472, 220, 44));
+                mk_pill_button(hwnd, "Importar HTML do Chrome", 24, rr(260, 472, 220, 44));
                 let lb2=GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default();
                 let _=SendMessageW(lb2,LB_SETCURSEL,Some(WPARAM(0)),None);
             } else {
@@ -2328,9 +2330,11 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if (*aux).kind==6 {
                     match id {
                         10 => { import_selected_browser(hwnd); }
+                        23 => { copy_import_log(hwnd); }
+                        24 => { import_html_ui(hwnd); }
                         11 | 12 => {
                             let mut st=store::load_settings();
-                            if !st.browser_import_done { st.browser_import_prompt_version=3; store::save_settings(&st); }
+                            if !st.browser_import_done { st.browser_import_prompt_version=4; store::save_settings(&st); }
                             let _=DestroyWindow(hwnd);
                         }
                         _ => {}
@@ -2488,6 +2492,17 @@ fn share_active(hwnd:HWND,b:&mut Browser){let url=b.active_tab().map(|t|t.url.cl
  use windows::Win32::System::Memory::{GlobalAlloc,GlobalLock,GlobalUnlock,GMEM_MOVEABLE};
  if OpenClipboard(Some(hwnd)).is_ok(){let _=EmptyClipboard();let wv=wide(&url);if let Ok(h)=GlobalAlloc(GMEM_MOVEABLE,wv.len()*2){let ptr=GlobalLock(h) as *mut u16;std::ptr::copy_nonoverlapping(wv.as_ptr(),ptr,wv.len());let _=GlobalUnlock(h);let _=SetClipboardData(13,Some(HANDLE(h.0)));}let _=CloseClipboard();}
  let msg=wide("Link copiado. Cole onde quiser compartilhar.");let _=MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),w!("Compartilhar"),MB_ICONINFORMATION|MB_OK);}}
+
+fn copy_import_log(hwnd:HWND){unsafe{
+    let text=store::import_diagnostics();
+    crate::log::error(&format!("importacao: log copiado pelo usuario\n{text}"));
+    use windows::Win32::System::DataExchange::{OpenClipboard,CloseClipboard,EmptyClipboard,SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc,GlobalLock,GlobalUnlock,GMEM_MOVEABLE};
+    let mut copied=false;
+    if OpenClipboard(Some(hwnd)).is_ok(){let _=EmptyClipboard();let wv=wide(&text);if let Ok(h)=GlobalAlloc(GMEM_MOVEABLE,wv.len()*2){let ptr=GlobalLock(h) as *mut u16;std::ptr::copy_nonoverlapping(wv.as_ptr(),ptr,wv.len());let _=GlobalUnlock(h);copied=SetClipboardData(13,Some(HANDLE(h.0))).is_ok();}let _=CloseClipboard();}
+    let msg=wide(if copied{"Log de erro copiado, sem titulos, URLs ou senhas. Cole para enviar."}else{"Nao consegui copiar o log de erro."});
+    let _=MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),w!("Log de erro"),MB_ICONINFORMATION|MB_OK);
+}}
 fn import_selected_browser(hwnd:HWND){unsafe{
     let sel=SendMessageW(GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default(),LB_GETCURSEL,None,None).0 as i32;
     let Some(aux)=list_aux(hwnd)else{return};
@@ -4413,7 +4428,7 @@ fn main() {
         // nesta tela (importar ou Agora nao) marca a versao 2.
         {
             let st=store::load_settings();
-            let needs_prompt=!st.browser_import_done && st.browser_import_prompt_version<3;
+            let needs_prompt=!st.browser_import_done && st.browser_import_prompt_version<4;
             if needs_prompt && !store::detect_import_sources().is_empty() {
                 import_browser_ui(hwnd);
             }
