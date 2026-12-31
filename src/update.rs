@@ -376,6 +376,29 @@ pub fn http_get(url: &str, max: usize) -> Result<Vec<u8>, String> {
     get_bytes(url, Some("User-Agent: Lua Browser\r\n"), max)
 }
 
+
+/// JSON autenticado da Conta Lua. Retorna (status, corpo) sem mascarar erro do servidor.
+pub fn http_json(method:&str,url:&str,body:Option<&str>,token:Option<&str>)->Result<(u32,String),String>{
+ let session=http_session();if session.is_null(){return Err("sem conexão".into());}
+ let (host,port,path,secure)=split_url(url);let hw=wide_local(&host);
+ let conn=unsafe{WinHttpConnect(session,PCWSTR(hw.as_ptr()),port,0)};
+ if conn.is_null(){unsafe{let _=WinHttpCloseHandle(session);}return Err("sem conexão".into());}
+ let pw=wide_local(&path);let mw=wide_local(method);
+ let flags=if secure{WINHTTP_OPEN_REQUEST_FLAGS(WINHTTP_FLAG_SECURE.0|WINHTTP_FLAG_REFRESH.0)}else{WINHTTP_OPEN_REQUEST_FLAGS(WINHTTP_FLAG_REFRESH.0)};
+ let h=unsafe{WinHttpOpenRequest(conn,PCWSTR(mw.as_ptr()),PCWSTR(pw.as_ptr()),PCWSTR::null(),PCWSTR::null(),std::ptr::null(),flags)};
+ if h.is_null(){close3(h,conn,session);return Err("sem conexão".into());}
+ let mut headers="Content-Type: application/json\r\nUser-Agent: Lua Browser\r\n".to_string();
+ if let Some(t)=token{if !t.is_empty(){headers.push_str(&format!("Authorization: Bearer {t}\r\n"));}}
+ let hdrs=wide_local(&headers);let hdr=&hdrs[..hdrs.len()-1];
+ let payload=body.unwrap_or("").as_bytes();
+ let res=unsafe{WinHttpSendRequest(h,Some(hdr),Some(payload.as_ptr() as *const core::ffi::c_void),payload.len() as u32,payload.len() as u32,0).and_then(|_|WinHttpReceiveResponse(h,std::ptr::null_mut()))};
+ if let Err(e)=res{close3(h,conn,session);return Err(e.to_string());}
+ let status=status_code(h);let mut out=Vec::new();let mut err=None;
+ unsafe{loop{let mut avail=0u32;if let Err(e)=WinHttpQueryDataAvailable(h,&mut avail){err=Some(e.to_string());break;}if avail==0{break;}let mut buf=vec![0u8;avail.min(65536)as usize];let mut read=0u32;if let Err(e)=WinHttpReadData(h,buf.as_mut_ptr().cast(),buf.len()as u32,&mut read){err=Some(e.to_string());break;}if read==0{break;}out.extend_from_slice(&buf[..read as usize]);if out.len()>4_000_000{err=Some("resposta grande demais".into());break;}}}
+ close3(h,conn,session);if let Some(e)=err{return Err(e);}
+ Ok((status,String::from_utf8_lossy(&out).to_string()))
+}
+
 fn parse_version(tag: &str) -> Vec<u64> {
     tag.trim_start_matches(['v', 'V'])
         .split(|c: char| !c.is_ascii_digit() && c != '.')

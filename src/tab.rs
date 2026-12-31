@@ -1198,9 +1198,9 @@ fn wire_permissions(webview:&ICoreWebView2,hwnd:HWND){
  }));
  let mut tok=0i64;let _=unsafe{webview.add_PermissionRequested(&h,&mut tok)};std::mem::forget(h);
 }
-fn b64_encode(data:&[u8])->String{const T:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let mut o=String::new();for c in data.chunks(3){let b=[c[0],*c.get(1).unwrap_or(&0),*c.get(2).unwrap_or(&0)];o.push(T[(b[0]>>2)as usize]as char);o.push(T[(((b[0]&3)<<4)|(b[1]>>4))as usize]as char);o.push(if c.len()>1{T[(((b[1]&15)<<2)|(b[2]>>6))as usize]as char}else{'='});o.push(if c.len()>2{T[(b[2]&63)as usize]as char}else{'='});}o}
-fn b64_decode(s:&str)->Vec<u8>{let mut vals=Vec::new();for ch in s.bytes(){let v=match ch{b'A'..=b'Z'=>ch-b'A',b'a'..=b'z'=>ch-b'a'+26,b'0'..=b'9'=>ch-b'0'+52,b'+'=>62,b'/'=>63,_=>continue};vals.push(v);}let mut o=Vec::new();for c in vals.chunks(4){if c.len()>=2{o.push((c[0]<<2)|(c[1]>>4));}if c.len()>=3{o.push(((c[1]&15)<<4)|(c[2]>>2));}if c.len()>=4{o.push(((c[2]&3)<<6)|c[3]);}}o}
-fn dpapi(data:&[u8],protect:bool)->Option<Vec<u8>>{
+pub fn b64_encode(data:&[u8])->String{const T:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let mut o=String::new();for c in data.chunks(3){let b=[c[0],*c.get(1).unwrap_or(&0),*c.get(2).unwrap_or(&0)];o.push(T[(b[0]>>2)as usize]as char);o.push(T[(((b[0]&3)<<4)|(b[1]>>4))as usize]as char);o.push(if c.len()>1{T[(((b[1]&15)<<2)|(b[2]>>6))as usize]as char}else{'='});o.push(if c.len()>2{T[(b[2]&63)as usize]as char}else{'='});}o}
+pub fn b64_decode(s:&str)->Vec<u8>{let mut vals=Vec::new();for ch in s.bytes(){let v=match ch{b'A'..=b'Z'=>ch-b'A',b'a'..=b'z'=>ch-b'a'+26,b'0'..=b'9'=>ch-b'0'+52,b'+'=>62,b'/'=>63,_=>continue};vals.push(v);}let mut o=Vec::new();for c in vals.chunks(4){if c.len()>=2{o.push((c[0]<<2)|(c[1]>>4));}if c.len()>=3{o.push(((c[1]&15)<<4)|(c[2]>>2));}if c.len()>=4{o.push(((c[2]&3)<<6)|c[3]);}}o}
+pub fn dpapi(data:&[u8],protect:bool)->Option<Vec<u8>>{
  use windows::Win32::Security::Cryptography::{CryptProtectData,CryptUnprotectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN};
  unsafe{let input=CRYPT_INTEGER_BLOB{cbData:data.len()as u32,pbData:data.as_ptr()as *mut u8};let mut output=CRYPT_INTEGER_BLOB::default();
  let ok=if protect{CryptProtectData(&input,PCWSTR::null(),None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output)}else{CryptUnprotectData(&input,None,None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output)};

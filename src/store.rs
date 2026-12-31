@@ -1023,3 +1023,20 @@ mod tests {
         assert!(!has_post_install_arg(["velozbrowser.exe".to_string()]));
     }
 }
+
+// ---------------------------------------------------------------- conta Lua
+#[derive(Clone,Serialize,Deserialize,Default)]
+pub struct AccountSession{pub name:String,pub email:String,pub token_b64:String,#[serde(default)]pub sync_history:bool}
+pub fn load_account()->Option<AccountSession>{let a:AccountSession=read_json("account.json");if a.email.is_empty()||a.token_b64.is_empty(){None}else{Some(a)}}
+pub fn save_account(a:&AccountSession){write_json("account.json",a);}
+pub fn clear_account(){let _=fs::remove_file(data_dir().join("account.json"));}
+pub fn strong_password(p:&str)->Result<(),String>{
+ if p.chars().count()<8{return Err("Senha precisa de pelo menos 8 caracteres.".into());}
+ if !p.chars().any(|c|c.is_ascii_digit()){return Err("Senha precisa de número.".into());}
+ if !p.chars().any(|c|c.is_lowercase()){return Err("Senha precisa de letra minúscula.".into());}
+ if !p.chars().any(|c|c.is_uppercase()){return Err("Senha precisa de letra maiúscula.".into());}
+ if !p.chars().any(|c|!c.is_alphanumeric()){return Err("Senha precisa de símbolo.".into());}
+ Ok(())
+}
+#[cfg(test)]
+mod account_tests{use super::*;#[test]fn senha_forte(){assert!(strong_password("Lua2026!").is_ok());assert!(strong_password("lua2026!").is_err());assert!(strong_password("Lua2026").is_err());}}

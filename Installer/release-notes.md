@@ -1,5 +1,6 @@
-1. Importação do Google Chrome ganha log de erro copiável, sem títulos, URLs ou senhas, mostrando candidatos rejeitados e o motivo.
-2. Leitura dos favoritos do Chrome tolera arquivo com marca BOM e a janela de importação volta a perguntar para quem ficou sem importar.
-3. Senhas não são importadas.
-4. Se o perfil do Chrome estiver ilegível, dá para importar o HTML exportado do Chrome direto nesta janela.
-5. Versão instalada aparece em pílula discreta no canto superior direito.
+1. Janelas de histórico, downloads, favoritos, extensões, configurações e conta abrem no meio, escuras, com botões grandes em pílula e sem corte.
+2. Menu principal para de piscar ao passar o mouse.
+3. Conta Lua Browser com nome, e-mail, senha forte e código por e-mail.
+4. Importe do Chrome primeiro e sincronize favoritos, pastas e configurações; histórico só com sua permissão.
+5. Senhas de sites continuam só neste PC, protegidas pelo Windows.
+6. Log de erro da importação do Chrome continua disponível, sem dados pessoais.
