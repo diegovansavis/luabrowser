@@ -2347,8 +2347,8 @@ fn activate_selected(hwnd: HWND) {
 fn toggle_fullscreen(hwnd:HWND){unsafe{
  static mut SAVED: Option<(i32,RECT)> = None;
  let style=GetWindowLongPtrW(hwnd,GWL_STYLE) as i32;
- if let Some((old,rc))=SAVED.take(){SetWindowLongPtrW(hwnd,GWL_STYLE,old as isize);let _=SetWindowPos(hwnd,None,rc.left,rc.top,rc.right-rc.left,rc.bottom-rc.top,SWP_NOZORDER|SWP_FRAMECHANGED);}
- else {let mut rc=RECT::default();let _=GetWindowRect(hwnd,&mut rc);SAVED=Some((style,rc));SetWindowLongPtrW(hwnd,GWL_STYLE,(style & !(WS_CAPTION.0 as i32|WS_THICKFRAME.0 as i32)) as isize);let mut wa=RECT::default();let _=SystemParametersInfoW(SPI_GETWORKAREA,0,Some(&mut wa as *mut RECT as *mut core::ffi::c_void),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));let _=SetWindowPos(hwnd,Some(HWND_TOP),wa.left,wa.top,wa.right-wa.left,wa.bottom-wa.top,SWP_FRAMECHANGED);}
+ if let Some((old,rc))=(*std::ptr::addr_of_mut!(SAVED)).take(){SetWindowLongPtrW(hwnd,GWL_STYLE,old as isize);let _=SetWindowPos(hwnd,None,rc.left,rc.top,rc.right-rc.left,rc.bottom-rc.top,SWP_NOZORDER|SWP_FRAMECHANGED);}
+ else {let mut rc=RECT::default();let _=GetWindowRect(hwnd,&mut rc);*std::ptr::addr_of_mut!(SAVED)=Some((style,rc));SetWindowLongPtrW(hwnd,GWL_STYLE,(style & !(WS_CAPTION.0 as i32|WS_THICKFRAME.0 as i32)) as isize);let mut wa=RECT::default();let _=SystemParametersInfoW(SPI_GETWORKAREA,0,Some(&mut wa as *mut RECT as *mut core::ffi::c_void),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));let _=SetWindowPos(hwnd,Some(HWND_TOP),wa.left,wa.top,wa.right-wa.left,wa.bottom-wa.top,SWP_FRAMECHANGED);}
 }}
 fn share_active(hwnd:HWND,b:&mut Browser){let url=b.active_tab().map(|t|t.url.clone()).unwrap_or_default();if url.is_empty(){return;}unsafe{
  use windows::Win32::System::DataExchange::{OpenClipboard,CloseClipboard,EmptyClipboard,SetClipboardData};
