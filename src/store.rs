@@ -247,6 +247,9 @@ pub fn save_settings(s: &Settings) {
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Session {
     pub tabs: Vec<SessionTab>,
+    /// Aba que estava ativa ao fechar (volta nela ao reabrir/atualizar).
+    #[serde(default)]
+    pub active: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -255,8 +258,23 @@ pub struct SessionTab {
     pub title: String,
 }
 
-pub fn save_session(tabs: &[SessionTab]) {
-    write_json("session.json", &Session { tabs: tabs.to_vec() });
+pub fn save_session(tabs: &[SessionTab], active: usize) {
+    write_json("session.json", &Session { tabs: tabs.to_vec(), active });
+}
+
+/// Marca de reinício por atualização: reabre as abas mesmo se a opção
+/// "abrir com as abas da última vez" estiver desligada.
+pub fn mark_update_restart() {
+    let _ = fs::write(data_dir().join("update-restart.flag"), "1");
+}
+
+pub fn take_update_restart() -> bool {
+    let p = data_dir().join("update-restart.flag");
+    let existed = p.exists();
+    if existed {
+        let _ = fs::remove_file(&p);
+    }
+    existed
 }
 
 pub fn load_session() -> Session {

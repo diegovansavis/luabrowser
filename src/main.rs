@@ -39,6 +39,9 @@ pub const WM_VZ_SUGNAV: u32 = WM_APP + 7;
 pub const WM_VZ_SUGENTER: u32 = WM_APP + 8;
 pub const WM_VZ_MENUCMD: u32 = WM_APP + 9;
 pub const WM_VZ_UPDATE: u32 = WM_APP + 10;
+pub const WM_VZ_UPDATE_AVAILABLE: u32 = WM_APP + 11;
+pub const WM_VZ_UPDATE_PROGRESS: u32 = WM_APP + 12;
+pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
 
 const TAB_H: i32 = 40;
 const TOOL_H: i32 = 50;
@@ -2573,6 +2576,286 @@ fn zoom_reset(b: &mut Browser) {
     }
 }
 
+// ---------------------------------------------------------------- atualização
+// Aviso bloqueante: notas numeradas, botão grande "Atualizar agora" e
+// nenhum botão Depois nem X. A janela principal fica desabilitada até
+// atualizar; erro de download mostra a causa e o botão vira
+// "Tentar de novo". Nada baixa nem reinicia sem o clique.
+
+const ID_UPDATE_BTN: i32 = 200;
+const ID_UPDATE_STATUS: i32 = 201;
+const ID_UPDATE_BAR: i32 = 202;
+static UPDATE_DLG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static UPDATE_DOWNLOADING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct UpdateDlgModel {
+    owner: isize,
+    version: String,
+    notes: String,
+    warn: String,
+}
+
+fn update_dlg() -> HWND {
+    HWND(UPDATE_DLG.load(std::sync::atomic::Ordering::SeqCst) as *mut core::ffi::c_void)
+}
+
+fn set_ctrl_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe {
+        if let Ok(c) = GetDlgItem(Some(hwnd), id) {
+            let wv = wide(text);
+            let _ = SendMessageW(c, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+        }
+    }
+}
+
+fn update_dlg_progress() {
+    let dlg = update_dlg();
+    if dlg.is_invalid() {
+        return;
+    }
+    let (pct, label) = update::progress();
+    set_ctrl_text(dlg, ID_UPDATE_STATUS, &label);
+    unsafe {
+        if let Ok(bar) = GetDlgItem(Some(dlg), ID_UPDATE_BAR) {
+            // PBM_SETPOS
+            let _ = SendMessageW(bar, WM_USER + 2, Some(WPARAM(pct as usize)), None);
+        }
+    }
+}
+
+fn update_dlg_error() {
+    let dlg = update_dlg();
+    if dlg.is_invalid() {
+        return;
+    }
+    UPDATE_DOWNLOADING.store(false, std::sync::atomic::Ordering::SeqCst);
+    let msg = update::last_error()
+        .unwrap_or_else(|| "Não foi possível baixar a atualização. Tente de novo.".to_string());
+    set_ctrl_text(dlg, ID_UPDATE_STATUS, &msg);
+    set_ctrl_text(dlg, ID_UPDATE_BTN, "Tentar de novo");
+    unsafe {
+        if let Ok(btn) = GetDlgItem(Some(dlg), ID_UPDATE_BTN) {
+            let _ = EnableWindow(btn, true);
+            let _ = SetFocus(Some(btn));
+        }
+        if let Ok(bar) = GetDlgItem(Some(dlg), ID_UPDATE_BAR) {
+            let _ = SendMessageW(bar, WM_USER + 2, Some(WPARAM(0)), None);
+        }
+    }
+}
+
+unsafe extern "system" fn update_dlg_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = lp.0 as *const CREATESTRUCTW;
+            let model = (*cs).lpCreateParams as *mut UpdateDlgModel;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, model as isize);
+            let m = &*model;
+            // título, notas numeradas, aviso (anônima/download), progresso, botão
+            let title = format!(
+                "Nova versão {} disponível (você está na {})",
+                m.version,
+                env!("CARGO_PKG_VERSION")
+            );
+            mk_static(hwnd, &title, rr(24, 18, 472, 26));
+            let notes = m.notes.replace('\n', "\r\n");
+            mk_static(hwnd, &notes, rr(24, 52, 472, 150));
+            if !m.warn.is_empty() {
+                mk_static(hwnd, &m.warn, rr(24, 206, 472, 40));
+            }
+            // status e barra com id próprio para atualizar durante o download
+            let wv = wide("");
+            if let Ok(c) = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                PCWSTR(wv.as_ptr()),
+                WS_CHILD | WS_VISIBLE,
+                24,
+                252,
+                472,
+                40,
+                Some(hwnd),
+                Some(HMENU(ID_UPDATE_STATUS as usize as *mut core::ffi::c_void)),
+                None,
+                None,
+            ) {
+                let f = make_font(12);
+                let _ = SendMessageW(c, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+            }
+            let icc = INITCOMMONCONTROLSEX {
+                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_PROGRESS_CLASS,
+            };
+            let _ = InitCommonControlsEx(&icc);
+            if let Ok(bar) = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("msctls_progress32"),
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE,
+                24,
+                298,
+                472,
+                18,
+                Some(hwnd),
+                Some(HMENU(ID_UPDATE_BAR as usize as *mut core::ffi::c_void)),
+                None,
+                None,
+            ) {
+                // PBM_SETRANGE / PBM_SETPOS
+                let _ = SendMessageW(bar, WM_USER + 1, Some(WPARAM(0)), Some(LPARAM(100 << 16)));
+                let _ = SendMessageW(bar, WM_USER + 2, Some(WPARAM(0)), None);
+            }
+            mk_button(hwnd, "Atualizar agora", ID_UPDATE_BTN, rr(24, 330, 472, 48));
+            if let Ok(btn) = GetDlgItem(Some(hwnd), ID_UPDATE_BTN) {
+                let f = make_font_bold(15, true);
+                let _ = SendMessageW(btn, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+                let _ = SetFocus(Some(btn));
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wp.0 & 0xffff) as i32;
+            if id == ID_UPDATE_BTN
+                && !UPDATE_DOWNLOADING.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+                let owner = if p == 0 { 0 } else { (*(p as *mut UpdateDlgModel)).owner };
+                set_ctrl_text(hwnd, ID_UPDATE_STATUS, "Baixando a atualização...");
+                if let Ok(btn) = GetDlgItem(Some(hwnd), ID_UPDATE_BTN) {
+                    let _ = EnableWindow(btn, false);
+                }
+                update::set_last_error(None);
+                std::thread::spawn(move || {
+                    if let Err(e) = update::download_available(owner) {
+                        update::set_last_error(Some(e));
+                        let _ = PostMessageW(
+                            Some(HWND(owner as *mut core::ffi::c_void)),
+                            WM_VZ_UPDATE_ERROR,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        // sem Depois e sem X: fechar/Alt+F4/Esc não dispensam o aviso
+        WM_CLOSE => LRESULT(0),
+        WM_DESTROY => {
+            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if p != 0 {
+                let model = Box::from_raw(p as *mut UpdateDlgModel);
+                let owner = HWND(model.owner as *mut core::ffi::c_void);
+                if !owner.is_invalid() {
+                    let _ = EnableWindow(owner, true);
+                }
+            }
+            UPDATE_DLG.store(0, std::sync::atomic::Ordering::SeqCst);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn show_update_dialog(owner: HWND) {
+    unsafe {
+        let existing = update_dlg();
+        if !existing.is_invalid() && IsWindow(Some(existing)).as_bool() {
+            let _ = SetForegroundWindow(existing);
+            return;
+        }
+        let Some(info) = update::get_available() else { return };
+        if IsIconic(owner).as_bool() {
+            let _ = ShowWindow(owner, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(owner);
+
+        let mut warn = String::new();
+        if let Some(b) = browser_ptr(owner) {
+            if (*b).has_private_tabs() {
+                warn.push_str("Aba anônima aberta será fechada (por privacidade ela não é salva). Suas outras abas voltam do mesmo jeito.");
+            }
+        }
+        if store::dl_active_count() > 0 {
+            if !warn.is_empty() {
+                warn.push_str("\r\n");
+            }
+            warn.push_str("Download em andamento: a atualização espera ele terminar.");
+        }
+
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let _ = RegisterClassExW(&WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(update_dlg_proc),
+                hInstance: HINSTANCE(hinst.0),
+                hIcon: LoadIconW(Some(hinst.into()), PCWSTR(1usize as *const u16)).unwrap_or_default(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hbrBackground: CreateSolidBrush(COLORREF(GetSysColor(COLOR_WINDOW))),
+                lpszClassName: w!("VelozUpdate"),
+                ..Default::default()
+            });
+        });
+
+        // centralizado na janela principal, dentro da área útil
+        let mut orc = RECT::default();
+        let _ = GetWindowRect(owner, &mut orc);
+        let (dw, dh) = (520, 430);
+        let mut wa = RECT::default();
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut wa as *mut RECT as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        let x = (orc.left + (orc.right - orc.left - dw) / 2).clamp(wa.left + 4, (wa.right - dw - 4).max(wa.left + 4));
+        let y = (orc.top + (orc.bottom - orc.top - dh) / 2).clamp(wa.top + 4, (wa.bottom - dh - 4).max(wa.top + 4));
+
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let model = Box::into_raw(Box::new(UpdateDlgModel {
+            owner: owner.0 as isize,
+            version: info.version,
+            notes: info.notes,
+            warn,
+        }));
+        let title = wide("VelozBrowser — atualização obrigatória");
+        let dlg = match CreateWindowExW(
+            WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
+            w!("VelozUpdate"),
+            PCWSTR(title.as_ptr()),
+            // sem WS_SYSMENU: não tem X para dispensar
+            WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0),
+            x,
+            y,
+            dw,
+            dh,
+            Some(owner),
+            None,
+            Some(HINSTANCE(hinst.0)),
+            Some(model as *const core::ffi::c_void),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                drop(Box::from_raw(model));
+                return;
+            }
+        };
+        UPDATE_DLG.store(dlg.0 as isize, std::sync::atomic::Ordering::SeqCst);
+        let _ = EnableWindow(owner, false);
+        let _ = ShowWindow(dlg, SW_SHOW);
+        let _ = UpdateWindow(dlg);
+        let _ = SetForegroundWindow(dlg);
+    }
+}
+
 // ---------------------------------------------------------------- wnd proc
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -2923,15 +3206,38 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+        WM_VZ_UPDATE_AVAILABLE => {
+            // versão nova: aviso bloqueante com notas e "Atualizar agora",
+            // sem Depois. Nada baixa nem reinicia sem o clique.
+            show_update_dialog(hwnd);
+            LRESULT(0)
+        }
+        WM_VZ_UPDATE_PROGRESS => {
+            update_dlg_progress();
+            LRESULT(0)
+        }
+        WM_VZ_UPDATE_ERROR => {
+            update_dlg_error();
+            LRESULT(0)
+        }
         WM_VZ_UPDATE => {
-            // arquivos alterados ja baixados e conferidos (tamanho + SHA-256):
-            // salva a sessao, aplica a troca em silêncio e reabre na versão nova
+            // arquivos alterados já baixados e conferidos (tamanho + SHA-256)
+            // depois do clique: salva abas/configurações, limpa o log,
+            // aplica a troca conferida e reabre na versão nova
             if let Some(staged) = update::take_staged() {
                 if let Some(bp) = browser_ptr(hwnd) {
-                    (*bp).shutdown();
+                    (*bp).shutdown_for_update();
                 }
+                log::clear();
                 update::spawn_apply_and_restart(staged);
                 std::process::exit(0);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATEAPP => {
+            // voltou para a janela: confere na hora (com carência curta)
+            if wp.0 != 0 {
+                update::spawn_check(hwnd.0 as isize);
             }
             LRESULT(0)
         }
@@ -3001,6 +3307,15 @@ fn default_window_rect() -> (i32, i32, i32, i32) {
 
 fn main() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // instalou/atualizou: log da versão antiga não fica parecendo erro novo
+    {
+        let marker = store::data_dir().join("last-version.txt");
+        let prev = std::fs::read_to_string(&marker).unwrap_or_default();
+        if prev.trim() != env!("CARGO_PKG_VERSION") {
+            log::clear();
+            let _ = std::fs::write(&marker, env!("CARGO_PKG_VERSION"));
+        }
+    }
     adblock::init();
 
     unsafe {
@@ -3117,12 +3432,16 @@ fn main() {
 
         layout_controls(hwnd);
 
-        // sessao anterior ou aba inicial
+        // sessão anterior ou aba inicial; reinício de atualização reabre
+        // as abas mesmo com a opção de restaurar desligada
         let sess = store::load_session();
-        if (*bptr).settings.restore_session && !sess.tabs.is_empty() {
+        let update_restart = store::take_update_restart();
+        if ((*bptr).settings.restore_session || update_restart) && !sess.tabs.is_empty() {
             for t in sess.tabs.iter().take(12) {
                 (*bptr).open_tab(&t.url, false);
             }
+            let active = sess.active.min((*bptr).tabs.len().saturating_sub(1));
+            (*bptr).activate(active);
         } else {
             (*bptr).open_tab("", false);
         }
@@ -3130,15 +3449,14 @@ fn main() {
         let _ = ShowWindow(hwnd, if saved.win_max { SW_MAXIMIZE } else { SW_SHOW });
         let _ = UpdateWindow(hwnd);
 
-        // update automatico em background: confere ao abrir e depois a
-        // cada 5 min enquanto o navegador estiver aberto
+        // atualização: confere na hora ao abrir (sem espera), depois a
+        // cada 30s com o navegador aberto e ao voltar para a janela.
+        // Achou versão nova, o aviso bloqueante aparece; nada baixa nem
+        // reinicia sozinho no meio do uso.
         let hwnd_bg = hwnd.0 as isize;
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(20));
-            loop {
-                update::check_and_update(hwnd_bg);
-                std::thread::sleep(std::time::Duration::from_secs(300));
-            }
+        std::thread::spawn(move || loop {
+            update::check_available(hwnd_bg);
+            std::thread::sleep(std::time::Duration::from_secs(update::CHECK_INTERVAL_SECS));
         });
 
         // loop de mensagens

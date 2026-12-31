@@ -10,6 +10,12 @@ fn log_path() -> PathBuf {
     crate::store::data_dir().join("log.txt")
 }
 
+/// Limpa o log ao instalar/atualizar: erro da versão antiga não fica
+/// parecendo erro da versão nova.
+pub fn clear() {
+    let _ = fs::remove_file(log_path());
+}
+
 pub fn error(msg: &str) {
     let p = log_path();
     if let Ok(meta) = fs::metadata(&p) {

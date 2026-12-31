@@ -1,6 +1,6 @@
 #define MyAppName "VelozBrowser"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.0"
+  #define MyAppVersion "1.4.1"
 #endif
 #define MyAppPublisher "VelozBrowser"
 #define MyAppExeName "velozbrowser.exe"
@@ -41,6 +41,11 @@ Name: "brazilian"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"
 
+[Files]
+; Arquivos baixados e conferidos em PrepareToInstall. O Inno copia um a um
+; e mostra erro de verdade se a copia falhar, sem concluir pela metade.
+Source: "{tmp}\vz_stage\*"; DestDir: "{app}"; Flags: external recursesubdirs createallsubdirs ignoreversion
+
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "Navegador leve e rapido"
 Name: "{autoprograms}\Desinstalar o {#MyAppName}"; Filename: "{uninstallexe}"
@@ -58,44 +63,67 @@ var
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ScriptPath, PsCmd: String;
+  ScriptPath, ErrorPath, PsCmd, ErrorText: String;
   ResultCode: Integer;
 begin
   Result := '';
   StagingDir := ExpandConstant('{tmp}\vz_stage');
   ForceDirectories(StagingDir);
   ScriptPath := ExpandConstant('{tmp}\vz_fetch.ps1');
+  ErrorPath := ExpandConstant('{tmp}\vz_error.txt');
 
   SaveStringToFile(ScriptPath,
     '$ErrorActionPreference = "Stop"' + #13#10 +
-    '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
-    '$hdr = @{ "User-Agent" = "VelozBrowser-Installer"; "Accept" = "application/vnd.github+json" }' + #13#10 +
-    '$rel = Invoke-RestMethod -Uri "https://api.github.com/repos/diegovansavis/velozbrowser/releases/latest" -Headers $hdr -TimeoutSec 15' + #13#10 +
-    '$mAsset = $rel.assets | Where-Object { $_.name -eq "manifest.json" } | Select-Object -First 1' + #13#10 +
-    'if (-not $mAsset) { throw "manifest_missing" }' + #13#10 +
-    '$manifest = Invoke-RestMethod -Uri $mAsset.browser_download_url -Headers $hdr -TimeoutSec 15' + #13#10 +
-    '$stage = "' + StagingDir + '"' + #13#10 +
-    'foreach ($f in $manifest.files) {' + #13#10 +
-    '  $dst = Join-Path $stage $f.name' + #13#10 +
-    '  New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null' + #13#10 +
-    '  Invoke-WebRequest -Uri $f.url -OutFile $dst -UseBasicParsing -TimeoutSec 60' + #13#10 +
-    '  $sz = (Get-Item $dst).Length' + #13#10 +
-    '  $hash = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLower()' + #13#10 +
-    '  if ($sz -ne [int64]$f.size -or $hash -ne $f.sha256.ToLower()) { throw "integrity_fail" }' + #13#10 +
+    'try {' + #13#10 +
+    '  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
+    '  $hdr = @{ "User-Agent" = "VelozBrowser-Installer"; "Cache-Control" = "no-cache" }' + #13#10 +
+    '  $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()' + #13#10 +
+    '  $manifestUrl = "https://github.com/diegovansavis/velozbrowser/releases/latest/download/manifest.json?check=$stamp"' + #13#10 +
+    '  $manifest = $null; $lastError = $null' + #13#10 +
+    '  for ($i = 1; $i -le 3 -and $null -eq $manifest; $i++) {' + #13#10 +
+    '    try { $manifest = Invoke-RestMethod -Uri $manifestUrl -Headers $hdr -TimeoutSec 20 } catch { $lastError = $_; if ($i -lt 3) { Start-Sleep -Milliseconds 800 } }' + #13#10 +
+    '  }' + #13#10 +
+    '  if ($null -eq $manifest) { throw "Nao foi possivel baixar o manifesto da versao mais nova: $($lastError.Exception.Message)" }' + #13#10 +
+    '  $required = @("velozbrowser.exe", "WebView2Loader.dll")' + #13#10 +
+    '  if (@($manifest.files).Count -ne $required.Count) { throw "Manifesto com quantidade de arquivos inesperada." }' + #13#10 +
+    '  $stage = "' + StagingDir + '"' + #13#10 +
+    '  foreach ($name in $required) {' + #13#10 +
+    '    $f = @($manifest.files | Where-Object { $_.name -eq $name }) | Select-Object -First 1' + #13#10 +
+    '    if ($null -eq $f) { throw "Manifesto sem $name." }' + #13#10 +
+    '    if (-not ([string]$f.url).StartsWith("https://github.com/diegovansavis/velozbrowser/releases/download/")) { throw "Endereco invalido para $name." }' + #13#10 +
+    '    $dst = Join-Path $stage $name' + #13#10 +
+    '    $done = $false; $lastError = $null' + #13#10 +
+    '    for ($i = 1; $i -le 3 -and -not $done; $i++) {' + #13#10 +
+    '      try {' + #13#10 +
+    '        Invoke-WebRequest -Uri $f.url -OutFile $dst -Headers $hdr -UseBasicParsing -TimeoutSec 60' + #13#10 +
+    '        $sz = (Get-Item $dst).Length' + #13#10 +
+    '        $hash = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLower()' + #13#10 +
+    '        if ($sz -ne [int64]$f.size -or $hash -ne ([string]$f.sha256).ToLower()) { throw "integridade de $name nao conferiu" }' + #13#10 +
+    '        $done = $true' + #13#10 +
+    '      } catch { $lastError = $_; if ($i -lt 3) { Start-Sleep -Milliseconds 800 } }' + #13#10 +
+    '    }' + #13#10 +
+    '    if (-not $done) { throw "Nao foi possivel baixar $name : $($lastError.Exception.Message)" }' + #13#10 +
+    '  }' + #13#10 +
+    '} catch {' + #13#10 +
+    '  Set-Content -LiteralPath "' + ErrorPath + '" -Value $_.Exception.Message -Encoding UTF8' + #13#10 +
+    '  exit 1' + #13#10 +
     '}' + #13#10,
     False);
 
   PsCmd := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ScriptPath + '"';
   if not Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
   begin
-    Result := 'Sem internet ou não foi possível baixar os arquivos do GitHub agora. Conecte-se à internet e tente de novo.';
+    ErrorText := '';
+    LoadStringFromFile(ErrorPath, ErrorText);
+    if Trim(ErrorText) = '' then
+      ErrorText := 'Nao foi possivel baixar os arquivos da versao mais nova.';
+    Result := Trim(ErrorText) + ' Confira a internet e tente de novo.';
   end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
-  PsCopy: String;
 begin
   if CurStep = ssInstall then
   begin
@@ -104,9 +132,6 @@ begin
   end
   else if CurStep = ssPostInstall then
   begin
-    ForceDirectories(ExpandConstant('{app}'));
-    PsCopy := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Copy-Item -Path ''' + StagingDir + '\*'' -Destination ''' + ExpandConstant('{app}') + ''' -Recurse -Force; Remove-Item -Path ''' + StagingDir + ''' -Recurse -Force -ErrorAction SilentlyContinue"';
-    Exec('powershell.exe', PsCopy, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     if WizardSilent() then
     begin
       Exec(ExpandConstant('{app}\{#MyAppExeName}'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);

@@ -408,8 +408,35 @@ impl Browser {
         self.activate(self.active);
     }
 
+    /// Fecha para atualizar: salva abas e configurações sempre (mesmo com
+    /// "abrir com as abas da última vez" desligado) e marca o reinício,
+    /// para reabrir exatamente onde estava. Aba anônima, por privacidade,
+    /// nunca é salva.
+    pub fn shutdown_for_update(&mut self) {
+        self.save_state(true);
+        store::mark_update_restart();
+        if let Some(e) = self.env_private.take() {
+            drop(e);
+            let d = store::data_dir().join("webview2-udf-inprivate");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    pub fn has_private_tabs(&self) -> bool {
+        self.tabs.iter().any(|t| t.private)
+    }
+
     /// Fecha tudo e salva sessao. Chamado no WM_CLOSE/WM_DESTROY.
     pub fn shutdown(&mut self) {
+        self.save_state(self.settings.restore_session);
+        if let Some(e) = self.env_private.take() {
+            drop(e);
+            let d = store::data_dir().join("webview2-udf-inprivate");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    fn save_state(&mut self, save_tabs: bool) {
         // tamanho/posicao/maximizado: fechar sem ter movido a janela
         // nao dispara WM_EXITSIZEMOVE, entao guarda aqui tambem
         unsafe {
@@ -427,19 +454,16 @@ impl Browser {
                 store::save_settings(&self.settings);
             }
         }
-        if self.settings.restore_session {
+        if save_tabs {
             // abas anonimas nunca entram na sessao
             let tabs: Vec<store::SessionTab> = self.tabs.iter().filter(|t| !t.private).map(|t| store::SessionTab {
                 // url vazia = nova guia; restaura como nova guia, nao como home
                 url: t.url.clone(),
                 title: t.title.clone(),
             }).collect();
-            store::save_session(&tabs);
-        }
-        if let Some(e) = self.env_private.take() {
-            drop(e);
-            let d = store::data_dir().join("webview2-udf-inprivate");
-            let _ = std::fs::remove_dir_all(&d);
+            // aba ativa entre as salvas (anônima ativa volta na última normal)
+            let active = self.tabs.iter().take(self.active + 1).filter(|t| !t.private).count().saturating_sub(1);
+            store::save_session(&tabs, active);
         }
     }
 }
