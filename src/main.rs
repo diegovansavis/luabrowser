@@ -24,7 +24,17 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, IPersistFile};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
+use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHChangeNotify, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+
+/// Identidade única do aplicativo no Windows: processo, atalho do Menu
+/// Iniciar, área de trabalho, ícone fixado e instalador usam o mesmo
+/// valor. Sem isso nos atalhos, clicar no ícone fixado abria a janela
+/// num ícone separado ao lado, em vez de agrupar no próprio ícone.
+const APP_USER_MODEL_ID: &str = "LuaBrowser";
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -5226,7 +5236,7 @@ fn brand_icon_file() -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description: &str) -> bool {
+fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description: &str, app_id: Option<&str>) -> bool {
     unsafe {
         let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else {
             return false;
@@ -5250,6 +5260,23 @@ fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description:
             let dir_w = wide(&parent.to_string_lossy());
             let _ = link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()));
         }
+        if let Some(app_id) = app_id {
+            // System.AppUserModel.ID no atalho, igual ao processo
+            let Ok(store) = link.cast::<IPropertyStore>() else { return false };
+            let mut id_w = wide(app_id);
+            let mut pv = PROPVARIANT::default();
+            pv.Anonymous.Anonymous.vt = VT_LPWSTR;
+            pv.Anonymous.Anonymous.Anonymous.pwszVal = windows::core::PWSTR(id_w.as_mut_ptr());
+            let set = store.SetValue(&PKEY_AppUserModel_ID, &pv);
+            let commit = if set.is_ok() { store.Commit() } else { set };
+            // pwszVal aponta para id_w (nosso buffer): nao limpar com
+            // PropVariantClear, que tentaria liberar memoria alheia.
+            pv.Anonymous.Anonymous.Anonymous.pwszVal = windows::core::PWSTR::null();
+            let _ = PropVariantClear(&mut pv);
+            if commit.is_err() {
+                return false;
+            }
+        }
         let Ok(file) = link.cast::<IPersistFile>() else {
             return false;
         };
@@ -5258,30 +5285,58 @@ fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description:
     }
 }
 
-fn migrate_shortcut(dir: &std::path::Path, old_name: &str, new_name: &str, target: &std::path::Path, always: bool) {
+fn migrate_shortcut(dir: &std::path::Path, old_name: &str, new_name: &str, target: &std::path::Path, always: bool, app_id: Option<&str>) {
     let old = dir.join(old_name);
     let new = dir.join(new_name);
     if !always && !old.exists() && !new.exists() {
         return;
     }
-    if write_shortcut(&new, target, "Lua Browser") && old != new {
+    if write_shortcut(&new, target, "Lua Browser", app_id) && old != new {
         let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Conserta qualquer atalho existente que aponta para este executável
+/// (fixado na barra com outro nome, área de trabalho), gravando o mesmo
+/// AppUserModelID do processo e o ícone grande da versão. Sem isso o
+/// Windows trata o fixado e a janela aberta como aplicativos diferentes.
+fn repair_shortcuts_pointing_to(dir: &std::path::Path, exe: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().map(|e| e.eq_ignore_ascii_case("lnk")) != Some(true) {
+            continue;
+        }
+        let target = unsafe {
+            let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { continue };
+            let Ok(file) = link.cast::<IPersistFile>() else { continue };
+            let path_w = wide(&path.to_string_lossy());
+            if file.Load(PCWSTR(path_w.as_ptr()), 0).is_err() { continue; }
+            let mut buf = [0u16; 1024];
+            if link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_err() { continue; }
+            let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..len])
+        };
+        if target.eq_ignore_ascii_case(&exe.to_string_lossy()) {
+            let _ = write_shortcut(&path, exe, "Lua Browser", Some(APP_USER_MODEL_ID));
+        }
     }
 }
 
 fn migrate_brand_shortcuts() {
     let Ok(exe) = std::env::current_exe() else { return };
     if let Some(programs) = known_folder(&FOLDERID_Programs) {
-        migrate_shortcut(&programs, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, true);
+        migrate_shortcut(&programs, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, true, Some(APP_USER_MODEL_ID));
         if let Some(dir) = exe.parent() {
             let uninstall = dir.join("unins000.exe");
             if uninstall.exists() {
-                migrate_shortcut(&programs, "Desinstalar o VelozBrowser.lnk", "Desinstalar o Lua Browser.lnk", &uninstall, true);
+                migrate_shortcut(&programs, "Desinstalar o VelozBrowser.lnk", "Desinstalar o Lua Browser.lnk", &uninstall, true, None);
             }
         }
     }
     if let Some(desktop) = known_folder(&FOLDERID_Desktop) {
-        migrate_shortcut(&desktop, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false);
+        migrate_shortcut(&desktop, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false, Some(APP_USER_MODEL_ID));
+        repair_shortcuts_pointing_to(&desktop, &exe);
     }
     unsafe {
         // avisa o Explorer para reler icones/atalhos migrados
@@ -5290,7 +5345,8 @@ fn migrate_brand_shortcuts() {
     if let Ok(appdata) = std::env::var("APPDATA") {
         let pinned = std::path::PathBuf::from(appdata)
             .join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
-        migrate_shortcut(&pinned, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false);
+        migrate_shortcut(&pinned, "VelozBrowser.lnk", "Lua Browser.lnk", &exe, false, Some(APP_USER_MODEL_ID));
+        repair_shortcuts_pointing_to(&pinned, &exe);
     }
 }
 
@@ -5314,7 +5370,7 @@ fn main() {
         }
     }
     adblock::init();
-    unsafe { let _ = SetCurrentProcessExplicitAppUserModelID(w!("LuaBrowser")); }
+    unsafe { let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(wide(APP_USER_MODEL_ID).as_ptr())); }
     migrate_brand_shortcuts();
     register_default_browser_candidate();
 
