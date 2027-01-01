@@ -1249,22 +1249,71 @@ pub fn dpapi(data:&[u8],protect:bool)->Option<Vec<u8>>{
 }
 fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
  if private{return;}
- let script=r#"(function(){if(window.__luaPw)return;window.__luaPw=1;function send(o){try{chrome.webview.postMessage(JSON.stringify(o))}catch(e){}}
+ let script=r#"(function(){if(window.__luaPw)return;window.__luaPw=1;
+ function send(o){try{chrome.webview.postMessage(JSON.stringify(o))}catch(e){}}
+ function visible(e){return e&&!e.disabled&&e.offsetParent!==null}
+ function pwFields(){return Array.from(document.querySelectorAll('input[type=password]')).filter(visible)}
+ function pickPw(){var a=pwFields().filter(function(e){return e.value});if(!a.length)return null;
+   return a.find(function(e){return /new-password/i.test(e.autocomplete||'')})||
+          a.find(function(e){return /current-password/i.test(e.autocomplete||'')})||a[a.length-1]}
+ function pickUser(pw){var all=Array.from(document.querySelectorAll('input')).filter(function(e){
+     return visible(e)&&/^(text|email|tel|)$/i.test(e.type||'')&&e.value});
+   var before=all.filter(function(e){return !pw||(e.compareDocumentPosition(pw)&4)});
+   var pool=before.length?before:all;
+   return pool.find(function(e){return /username|email/i.test(e.autocomplete||'')})||
+          pool.find(function(e){return e.type==='email'})||pool[pool.length-1]||null}
+ var last='',lastAt=0;
+ function capture(){var p=pickPw();if(!p)return;var u=pickUser(p);
+   var key=location.origin+'\n'+(u?u.value:'')+'\n'+p.value;var now=Date.now();
+   if(key===last&&now-lastAt<3000)return;last=key;lastAt=now;
+   send({t:'save',origin:location.origin,username:u?u.value:'',password:p.value})}
+ document.addEventListener('submit',capture,true);
+ document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button,input[type=submit],input[type=button],[role=button]');
+   if(b&&pwFields().length)setTimeout(capture,0)},true);
+ document.addEventListener('keydown',function(e){if(e.key==='Enter'&&pwFields().length)setTimeout(capture,0)},true);
  send({t:'fill',origin:location.origin});
- document.addEventListener('submit',function(){var p=document.querySelector('input[type=password]');if(!p||!p.value)return;var u=document.querySelector('input[type=email],input[name*=user i],input[name*=login i],input[type=text]');send({t:'save',origin:location.origin,username:u?u.value:'',password:p.value});},true);})();"#;
+ })();"#;
  let h=AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_id:String|Ok(())));
  let wv=wide(script);let _=unsafe{webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wv.as_ptr()),&h)};std::mem::forget(h);
  let mh=WebMessageReceivedEventHandler::create(Box::new(move|wv:Option<ICoreWebView2>,args:Option<ICoreWebView2WebMessageReceivedEventArgs>|{
   let Some(a)=args else{return Ok(())};let mut msg=PWSTR::null();if unsafe{a.TryGetWebMessageAsString(&mut msg)}.is_err(){return Ok(());}
   let text=take_pwstr(msg);let Ok(v)=serde_json::from_str::<serde_json::Value>(&text)else{return Ok(())};
   let origin=v.get("origin").and_then(|x|x.as_str()).unwrap_or("").to_string();
+  if !(origin.starts_with("https://")||origin.starts_with("http://")){return Ok(())}
   match v.get("t").and_then(|x|x.as_str()).unwrap_or("") {
-   "save"=>{if store::load_settings().offer_passwords{let user=v.get("username").and_then(|x|x.as_str()).unwrap_or("").to_string();let pass=v.get("password").and_then(|x|x.as_str()).unwrap_or("").to_string();
-     if !pass.is_empty(){unsafe{let m=wide(&format!("Salvar senha de {origin} neste PC?\n\nFica protegida pelo Windows (DPAPI), so neste usuario."));let r=windows::Win32::UI::WindowsAndMessaging::MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),windows::core::w!("Salvar senha"),windows::Win32::UI::WindowsAndMessaging::MB_YESNO|windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION).0;
-     if r==windows::Win32::UI::WindowsAndMessaging::IDYES.0 as i32{if let Some(enc)=dpapi(pass.as_bytes(),true){store::save_password_entry(&origin,&user,&b64_encode(&enc));}}}}}}
-   "fill"=>{if let Some(entry)=store::load_passwords().into_iter().find(|p|p.origin==origin){if let Some(dec)=dpapi(&b64_decode(&entry.secret_b64),false){let pass=String::from_utf8_lossy(&dec).to_string();
-     let js=format!("(function(){{var p=document.querySelector('input[type=password]');var u=document.querySelector('input[type=email],input[name*=user i],input[name*=login i],input[type=text]');if(u&&!u.value)u.value={};if(p&&!p.value)p.value={};}})();",serde_json::to_string(&entry.username).unwrap_or_default(),serde_json::to_string(&pass).unwrap_or_default());
-     if let Some(w)=wv{let h=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_j:String|Ok(())));let wvjs=wide(&js);let _=unsafe{w.ExecuteScript(PCWSTR(wvjs.as_ptr()),&h)};std::mem::forget(h);}}}}
+   "save"=>{if store::load_settings().offer_passwords&&!store::password_never(&origin){
+     let user=v.get("username").and_then(|x|x.as_str()).unwrap_or("").trim().to_string();
+     let pass=v.get("password").and_then(|x|x.as_str()).unwrap_or("").to_string();
+     if !pass.is_empty(){
+       let existing=store::load_passwords().into_iter().find(|p|p.origin==origin&&p.username==user);
+       let same=existing.as_ref().and_then(|e|dpapi(&b64_decode(&e.secret_b64),false))
+         .map(|d|d==pass.as_bytes()).unwrap_or(false);
+       if !same{
+         let (save,never)=crate::ask_save_password(hwnd,&origin,&user,existing.is_some());
+         if never{store::set_password_never(&origin);}
+         if save{if let Some(enc)=dpapi(pass.as_bytes(),true){store::save_password_entry(&origin,&user,&b64_encode(&enc));}}
+       }
+     }}}
+   "fill"=>{let entries:Vec<_>=store::load_passwords().into_iter().filter(|p|p.origin==origin).collect();
+     if let Some(entry)=entries.first(){if let Some(dec)=dpapi(&b64_decode(&entry.secret_b64),false){
+       let pass=String::from_utf8_lossy(&dec).to_string();
+       let js=format!(r#"(function(){{var user={};var pass={};var tries=0;
+         function set(e,v){{if(!e||e.value)return;var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');
+           if(d&&d.set)d.set.call(e,v);else e.value=v;
+           e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}))}}
+         function fill(){{var ps=Array.from(document.querySelectorAll('input[type=password]')).filter(function(e){{return !e.disabled&&e.offsetParent!==null}});
+           if(!ps.length)return false;
+           var p=ps.find(function(e){{return /current-password/i.test(e.autocomplete||'')}})||ps[0];
+           var all=Array.from(document.querySelectorAll('input')).filter(function(e){{return !e.disabled&&e.offsetParent!==null&&/^(text|email|tel|)$/i.test(e.type||'')}});
+           var before=all.filter(function(e){{return e.compareDocumentPosition(p)&4}});
+           var pool=before.length?before:all;
+           var u=pool.find(function(e){{return /username|email/i.test(e.autocomplete||'')}})||pool.find(function(e){{return e.type==='email'}})||pool[pool.length-1];
+           set(u,user);set(p,pass);return true}}
+         if(fill())return;var iv=setInterval(function(){{if(fill()||++tries>40)clearInterval(iv)}},250);
+         }})();"#,
+         serde_json::to_string(&entry.username).unwrap_or_default(),
+         serde_json::to_string(&pass).unwrap_or_default());
+       if let Some(w)=wv{let h=webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_j:String|Ok(())));let wvjs=wide(&js);let _=unsafe{w.ExecuteScript(PCWSTR(wvjs.as_ptr()),&h)};std::mem::forget(h);}}}}
    _=>{}
   }Ok(())
  }));

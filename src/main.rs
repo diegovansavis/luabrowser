@@ -2643,7 +2643,7 @@ fn list_items(kind: i32, q: &str) -> Vec<(String, String)> {
             (format!("{}{}  —  {} {} na barra",src.name,profile,src.favorite_count,if src.favorite_count==1{"favorito"}else{"favoritos"}),src.id)
         }).collect()
     } else if kind == 4 {
-        store::load_passwords().into_iter().filter(|e| ql.is_empty() || e.origin.to_lowercase().contains(&ql) || e.username.to_lowercase().contains(&ql)).map(|e|(format!("{}\n{} — senha protegida pelo Windows",e.origin,e.username),format!("{}\u{1}{}",e.origin,e.username))).collect()
+        store::load_passwords().into_iter().filter(|e| ql.is_empty() || e.origin.to_lowercase().contains(&ql) || e.username.to_lowercase().contains(&ql)).map(|e|(format!("{}\n{} — senha •••••••• protegida pelo Windows",e.origin,e.username),format!("{}\u{1}{}",e.origin,e.username))).collect()
     } else if kind == 5 {
         store::load_permissions().into_iter().filter(|e| ql.is_empty() || e.origin.to_lowercase().contains(&ql)).map(|e|(format!("{} — {}\n{}",e.origin,e.kind,if e.allow{"Permitido"}else{"Bloqueado"}),format!("{}\u{1}{}",e.origin,e.kind))).collect()
     } else if kind == 3 {
@@ -4485,6 +4485,24 @@ unsafe extern "system" fn permission_dlg_proc(
 /// Pergunta de permissão do site, modal e escura. Devolve
 /// (permitir, lembrar). Se a janela não abrir, bloqueia por segurança.
 pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, bool) {
+    let host = origin.trim_start_matches("https://").trim_start_matches("http://");
+    ask_dark_dialog(owner, "Permissão do site — Lua Browser", &format!("{host} quer usar {label}"),
+        "Permitir só se você reconhece este site.\r\nVocê pode mudar depois em Permissões dos sites.",
+        "Lembrar para este site", true, "Bloquear", "Permitir")
+}
+
+/// Pergunta bonita para salvar/atualizar senha. Devolve (salvar, nunca neste site).
+pub fn ask_save_password(owner: HWND, origin: &str, username: &str, update: bool) -> (bool, bool) {
+    let host = origin.trim_start_matches("https://").trim_start_matches("http://");
+    let user = if username.trim().is_empty() { "sem usuário informado".to_string() } else { username.trim().to_string() };
+    let heading = if update { format!("Atualizar senha de {host}?") } else { format!("Salvar senha de {host}?") };
+    let body = format!("Usuário: {user}\r\nSenha: ••••••••  •  protegida pelo Windows, só neste PC.");
+    ask_dark_dialog(owner, "Senhas — Lua Browser", &heading, &body,
+        "Nunca perguntar neste site", false, "Agora não", if update { "Atualizar" } else { "Salvar" })
+}
+
+fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
+    checkbox_label: &str, checkbox_checked: bool, block_label: &str, allow_label: &str) -> (bool, bool) {
     unsafe {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -4517,7 +4535,7 @@ pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, boo
             owner: owner.0 as isize,
             result: None,
         }));
-        let title = wide("Permissão do site — Lua Browser");
+        let title = wide(window_title);
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let dlg = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
@@ -4540,27 +4558,10 @@ pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, boo
             }
         };
 
-        let host = origin
-            .trim_start_matches("https://")
-            .trim_start_matches("http://");
-        mk_update_static(
-            dlg,
-            &format!("{host} quer usar {label}"),
-            ID_PERM_TITLE,
-            rr(96, 34, 416, 44),
-            19,
-            true,
-        );
-        mk_update_static(
-            dlg,
-            "Permitir só se você reconhece este site.\r\nVocê pode mudar depois em Permissões dos sites.",
-            ID_PERM_BODY,
-            rr(48, 122, 444, 52),
-            13,
-            false,
-        );
+        mk_update_static(dlg, heading, ID_PERM_TITLE, rr(96, 34, 416, 44), 19, true);
+        mk_update_static(dlg, body, ID_PERM_BODY, rr(48, 122, 444, 52), 13, false);
         // lembrar marcado, igual ao comportamento de sempre
-        let wv = wide("Lembrar para este site");
+        let wv = wide(checkbox_label);
         if let Ok(cb) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
@@ -4575,19 +4576,16 @@ pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, boo
             None,
             None,
         ) {
-            let _ = SendMessageW(
-                cb,
-                BM_SETCHECK,
-                Some(WPARAM(BST_CHECKED.0 as usize)),
-                None,
-            );
+            if checkbox_checked {
+                let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM(BST_CHECKED.0 as usize)), None);
+            }
             let f = make_font(13);
             let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
         }
         // botões grandes em pílula, mesmo tamanho
         for (text, id, bx) in [
-            ("Bloquear", ID_PERM_BLOCK, 32),
-            ("Permitir", ID_PERM_ALLOW, 282),
+            (block_label, ID_PERM_BLOCK, 32),
+            (allow_label, ID_PERM_ALLOW, 282),
         ] {
             let wv = wide(text);
             let _ = CreateWindowExW(
