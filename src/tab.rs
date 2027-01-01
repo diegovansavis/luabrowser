@@ -701,11 +701,11 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                     }
                 }
             }
-            if let Some((gen, url, delay)) = schedule {
+            if let Some((generation, url, delay)) = schedule {
                 let hwnd_raw = hwnd.0 as isize;
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(delay));
-                    crate::post_retry_nav(HWND(hwnd_raw as *mut c_void), id, gen, &url);
+                    crate::post_retry_nav(HWND(hwnd_raw as *mut c_void), id, generation, &url);
                 });
             }
             crate::refresh_chrome(b);

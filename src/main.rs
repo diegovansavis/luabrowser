@@ -217,8 +217,8 @@ pub fn post_open_tab(hwnd: HWND, url: &str, private: bool) {
     post_string(hwnd, WM_VZ_OPEN_TAB, s);
 }
 
-pub fn post_retry_nav(hwnd: HWND, id: usize, gen: u64, url: &str) {
-    post_string(hwnd, WM_VZ_RETRY_NAV, format!("{id}\u{1}{gen}\u{1}{url}"));
+pub fn post_retry_nav(hwnd: HWND, id: usize, generation: u64, url: &str) {
+    post_string(hwnd, WM_VZ_RETRY_NAV, format!("{id}\u{1}{generation}\u{1}{url}"));
 }
 
 pub fn post_close_tab(hwnd: HWND, id: usize) {
@@ -5098,11 +5098,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let s = take_posted_string(lp);
             let mut it = s.splitn(3, '\u{1}');
             let id: usize = it.next().unwrap_or("0").parse().unwrap_or(0);
-            let gen: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+            let generation: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
             let url = it.next().unwrap_or("").to_string();
             if let Some(p) = browser_ptr(hwnd) {
                 if let Some(t) = (*p).tabs.iter().find(|t| t.id == id) {
-                    if t.retry_gen == gen && t.retry_url == url {
+                    if t.retry_gen == generation && t.retry_url == url {
                         t.navigate(&url);
                     }
                 }
