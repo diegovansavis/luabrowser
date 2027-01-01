@@ -36,6 +36,11 @@ pub struct Tab {
     pub private: bool,
     pub controller: Option<ICoreWebView2Controller>,
     pub webview: Option<ICoreWebView2>,
+    pub nav_id: u64,
+    pub nav_url: String,
+    pub retry_url: String,
+    pub retry_count: u8,
+    pub retry_gen: u64,
 }
 
 impl Tab {
@@ -50,6 +55,11 @@ impl Tab {
             private,
             controller: None,
             webview: None,
+            nav_id: 0,
+            nav_url: String::new(),
+            retry_url: String::new(),
+            retry_count: 0,
+            retry_gen: 0,
         }
     }
 
@@ -533,13 +543,60 @@ fn reg_token() -> i64 {
     0
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NavFailure { Ignore, Retry, ShowError }
+
+fn nav_failure(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> NavFailure {
+    match status {
+        // Cancelada por outra navegacao/window.stop ou aguardando login:
+        // nao e pagina quebrada e nunca pode virar tela de erro.
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED => NavFailure::Ignore,
+        // Falhas passageiras de rede/servidor: tenta de novo sozinho.
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN
+        | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR => NavFailure::Retry,
+        _ => NavFailure::ShowError,
+    }
+}
+
+fn retryable_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.contains("VZ_ERR") && !url.contains("VZ_NTP")
+}
+
 fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
     // NavigationStarting -> loading = true
     {
-        let h = NavigationStartingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, _a: Option<ICoreWebView2NavigationStartingEventArgs>| {
+        let h = NavigationStartingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, a: Option<ICoreWebView2NavigationStartingEventArgs>| {
             let b = unsafe { &mut *(bptr as *mut Browser) };
+            let (mut nav_id, mut uri) = (0u64, String::new());
+            if let Some(args) = &a {
+                let _ = unsafe { args.NavigationId(&mut nav_id) };
+                let mut p = PWSTR::null();
+                if unsafe { args.Uri(&mut p) }.is_ok() { uri = take_pwstr(p); }
+            }
             if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
                 t.loading = true;
+                if nav_id != 0 { t.nav_id = nav_id; }
+                if retryable_url(&uri) {
+                    if t.retry_url != uri {
+                        // navegacao nova do usuario cancela retry antigo
+                        t.retry_url = uri.clone();
+                        t.retry_count = 0;
+                        t.retry_gen = t.retry_gen.wrapping_add(1);
+                    }
+                    t.nav_url = uri;
+                }
             }
             crate::set_edit_dirty(false);
             crate::hide_suggestions(b.hwnd);
@@ -551,61 +608,105 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         std::mem::forget(h);
     }
 
-    // NavigationCompleted -> url/titulo/nav state + historico + pagina de erro
+    // NavigationCompleted -> url/titulo/nav state + historico.
+    // IsSuccess=false sozinho NAO e erro: cancelamento por outra
+    // navegacao e login aguardando tambem vem falso (Microsoft). So a
+    // pagina de erro aparece apos esgotar retry de falha passageira ou
+    // em erro real (certificado etc.), sempre da navegacao principal atual.
     {
         let h = NavigationCompletedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
             let b = unsafe { &mut *(bptr as *mut Browser) };
+            let hwnd = b.hwnd;
+            let mut schedule: Option<(u64, String, u64)> = None;
             if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
-                let mut failed = false;
+                let (mut failed, mut status, mut nav_id) = (false, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, 0u64);
                 if let Some(a) = &args {
                     let mut ok = BOOL(0);
-                    if unsafe { a.IsSuccess(&mut ok) }.is_ok() {
-                        failed = !ok.as_bool();
-                    }
+                    if unsafe { a.IsSuccess(&mut ok) }.is_ok() { failed = !ok.as_bool(); }
+                    let _ = unsafe { a.WebErrorStatus(&mut status) };
+                    let _ = unsafe { a.NavigationId(&mut nav_id) };
                 }
-                if let Some(w) = &wv {
-                    let mut sp = PWSTR::null();
-                    if unsafe { w.Source(&mut sp) }.is_ok() {
-                        let s = take_pwstr(sp);
-                        if !s.is_empty() && s != "about:blank" {
-                            // paginas internas em data:: nova guia fica "sem url"
-                            // e a de erro mantem o endereco que falhou
-                            if s.contains("VZ_NTP") {
-                                t.url = String::new();
-                            } else if !s.contains("VZ_ERR") {
-                                t.url = s;
+                // Conclusao velha de navegacao substituida nao mexe na aba.
+                let stale = nav_id != 0 && t.nav_id != 0 && nav_id < t.nav_id;
+                if !stale {
+                    if let Some(w) = &wv {
+                        let mut sp = PWSTR::null();
+                        if unsafe { w.Source(&mut sp) }.is_ok() {
+                            let src = take_pwstr(sp);
+                            if !src.is_empty() && src != "about:blank" {
+                                if src.contains("VZ_NTP") {
+                                    t.url = String::new();
+                                } else if !src.contains("VZ_ERR") {
+                                    t.url = src;
+                                }
+                            }
+                        }
+                        let mut cb = BOOL(0);
+                        let mut cf = BOOL(0);
+                        t.can_back = unsafe { w.CanGoBack(&mut cb) }.is_ok() && cb.as_bool();
+                        t.can_fwd = unsafe { w.CanGoForward(&mut cf) }.is_ok() && cf.as_bool();
+                        let mut tp = PWSTR::null();
+                        if unsafe { w.DocumentTitle(&mut tp) }.is_ok() {
+                            let tt = take_pwstr(tp);
+                            if !tt.is_empty() { t.title = tt; }
+                        }
+                    }
+                    if !failed {
+                        t.retry_count = 0;
+                        t.retry_url.clear();
+                        t.loading = false;
+                        if !t.private && retryable_url(&t.url) {
+                            store::add_history(&t.url.clone(), &t.title.clone());
+                        }
+                    } else {
+                        match nav_failure(status) {
+                            NavFailure::Ignore => {
+                                // Outra navegacao assumiu ou login aguarda:
+                                // mantem carregando se ja ha navegacao nova.
+                                if nav_id == 0 || nav_id >= t.nav_id { t.loading = false; }
+                            }
+                            NavFailure::Retry => {
+                                let bad = if retryable_url(&t.nav_url) { t.nav_url.clone() } else { t.url.clone() };
+                                if retryable_url(&bad) && t.retry_count < 2 {
+                                    if t.retry_url != bad { t.retry_url = bad.clone(); t.retry_count = 0; }
+                                    t.retry_count += 1;
+                                    t.retry_gen = t.retry_gen.wrapping_add(1);
+                                    t.loading = true;
+                                    schedule = Some((t.retry_gen, bad, 650 * t.retry_count as u64));
+                                } else if retryable_url(&bad) {
+                                    t.loading = false;
+                                    t.title = "Página não encontrada".into();
+                                    if let Some(w) = &wv {
+                                        let ep = error_page_url(&bad);
+                                        let v = wide(&ep);
+                                        let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+                                    }
+                                } else {
+                                    t.loading = false;
+                                }
+                            }
+                            NavFailure::ShowError => {
+                                let bad = if retryable_url(&t.nav_url) { t.nav_url.clone() } else { t.url.clone() };
+                                t.loading = false;
+                                if retryable_url(&bad) {
+                                    t.title = "Página não encontrada".into();
+                                    if let Some(w) = &wv {
+                                        let ep = error_page_url(&bad);
+                                        let v = wide(&ep);
+                                        let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+                                    }
+                                }
                             }
                         }
                     }
-                    let mut cb = BOOL(0);
-                    let mut cf = BOOL(0);
-                    t.can_back = unsafe { w.CanGoBack(&mut cb) }.is_ok() && cb.as_bool();
-                    t.can_fwd = unsafe { w.CanGoForward(&mut cf) }.is_ok() && cf.as_bool();
-                    let mut tp = PWSTR::null();
-                    if unsafe { w.DocumentTitle(&mut tp) }.is_ok() {
-                        let tt = take_pwstr(tp);
-                        if !tt.is_empty() { t.title = tt.clone(); }
-                    }
                 }
-                // site nao carregou: mostra pagina de erro propria (nunca tela branca)
-                if failed {
-                    let bad = t.url.clone();
-                    if !bad.is_empty() && !bad.starts_with("data:") && !bad.starts_with("about:") {
-                        if let Some(w) = &wv {
-                            let ep = error_page_url(&bad);
-                            let v = wide(&ep);
-                            let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
-                        }
-                        t.title = "Pagina nao encontrada".into();
-                    }
-                }
-                t.loading = false;
-                let title = t.title.clone();
-                let url = t.url.clone();
-                let is_private = t.private;
-                if !is_private {
-                    store::add_history(&url, &title);
-                }
+            }
+            if let Some((gen, url, delay)) = schedule {
+                let hwnd_raw = hwnd.0 as isize;
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    crate::post_retry_nav(HWND(hwnd_raw as *mut c_void), id, gen, &url);
+                });
             }
             crate::refresh_chrome(b);
             Ok(())
@@ -920,7 +1021,7 @@ fn error_page_url(bad: &str) -> String {
         ("#F2F5FB", "#FFFFFF", "#1F2433", "#5B6478", "#3D63F2", "#7C5CFF")
     };
     let html = format!(
-        "<!doctype html><html><head><meta charset='utf-8'><title>Site nao abriu</title>\
+        "<!doctype html><html><head><meta charset='utf-8'><title>Site não abriu</title>\
 <!--VZ_ERR-->\
 <style>\
 *{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:{bg};color:{fg};font-family:'Segoe UI',system-ui,sans-serif}}\
@@ -932,7 +1033,7 @@ h1{{font-size:20px;font-weight:600;margin:0 0 8px}}p{{color:{dim};font-size:14px
 button{{font-size:14px;font-weight:600;padding:11px 24px;border:0;border-radius:22px;cursor:pointer}}\
 button.go{{background:{accent};color:#fff}}button.alt{{background:{card};color:{fg};border:1px solid {dim}}}\
 </style></head><body><div class='c'><div class='mark'>!</div>\
-<h1>Esta pagina nao abriu</h1><p>O endereco pode estar errado ou voce pode estar sem internet.</p>\
+<h1>Esta página não abriu</h1><p>Tentamos de novo e o site não respondeu. Confira o endereço ou sua internet.</p>\
 <p class='url'>{}</p>\
 <div class='row'><button class='go' onclick=\"location.href=decodeURIComponent('{}')\">Tentar de novo</button>\
 <button class='alt' onclick=\"history.back()\">Voltar</button></div></div></body></html>",
@@ -1318,4 +1419,27 @@ fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
   }Ok(())
  }));
  let mut tok=0i64;let _=unsafe{webview.add_WebMessageReceived(&mh,&mut tok)};std::mem::forget(mh);
+}
+
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    #[test]
+    fn cancelamento_e_login_nao_viram_erro() {
+        assert_eq!(nav_failure(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED), NavFailure::Ignore);
+        assert_eq!(nav_failure(COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED), NavFailure::Ignore);
+    }
+    #[test]
+    fn falha_passageira_tenta_de_novo() {
+        for st in [COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT, COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED] {
+            assert_eq!(nav_failure(st), NavFailure::Retry);
+        }
+        assert!(retryable_url("https://www.youtube.com/watch?v=x"));
+        assert!(!retryable_url("data:text/html,VZ_ERR"));
+    }
+    #[test]
+    fn certificado_e_erro_real() {
+        assert_eq!(nav_failure(COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED), NavFailure::ShowError);
+    }
 }

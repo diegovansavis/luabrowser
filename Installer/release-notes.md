@@ -1,3 +1,3 @@
-1. Ao desinstalar, o Lua Browser desafixa e remove o próprio ícone da barra de tarefas, sem deixar ícone preso depois que o programa sai.
-2. A desinstalação também limpa atalhos órfãos do Lua Browser e do nome antigo VelozBrowser no Menu Iniciar e na área de trabalho, sem apagar atalhos de outros programas.
-3. O Explorer é avisado para atualizar os ícones na hora, mantendo favoritos, histórico e configurações guardados para uma reinstalação futura.
+1. Páginas que falham por um instante, como o YouTube às vezes, tentam carregar de novo sozinhas antes de mostrar erro.
+2. Cancelar uma página abrindo outra, ou site aguardando login, não vira mais a tela “Esta página não abriu”.
+3. A tela de erro só aparece depois das novas tentativas ou em erro de verdade, mantendo login, favoritos e histórico preservados.

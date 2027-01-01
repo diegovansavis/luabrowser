@@ -57,6 +57,7 @@ pub const WM_VZ_UPDATE_PROGRESS: u32 = WM_APP + 12;
 pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
 pub const WM_VZ_FAVCTX: u32 = WM_APP + 14;
 pub const WM_VZ_FULLSCREEN: u32 = WM_APP + 15;
+pub const WM_VZ_RETRY_NAV: u32 = WM_APP + 16;
 
 const TAB_H: i32 = 46;
 const TOOL_H: i32 = 58;
@@ -214,6 +215,10 @@ fn take_posted_string(lp: LPARAM) -> String {
 pub fn post_open_tab(hwnd: HWND, url: &str, private: bool) {
     let s = format!("{}\u{1}{}", if private { "1" } else { "0" }, url);
     post_string(hwnd, WM_VZ_OPEN_TAB, s);
+}
+
+pub fn post_retry_nav(hwnd: HWND, id: usize, gen: u64, url: &str) {
+    post_string(hwnd, WM_VZ_RETRY_NAV, format!("{id}\u{1}{gen}\u{1}{url}"));
 }
 
 pub fn post_close_tab(hwnd: HWND, id: usize) {
@@ -5084,6 +5089,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let url = it.next().unwrap_or("").to_string();
             if let Some(p) = browser_ptr(hwnd) {
                 (*p).open_tab(&url, priv_);
+            }
+            LRESULT(0)
+        }
+        WM_VZ_RETRY_NAV => {
+            // nova tentativa automatica so se o usuario nao navegou para
+            // outro lugar nesse meio tempo (geracao + endereco conferem)
+            let s = take_posted_string(lp);
+            let mut it = s.splitn(3, '\u{1}');
+            let id: usize = it.next().unwrap_or("0").parse().unwrap_or(0);
+            let gen: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+            let url = it.next().unwrap_or("").to_string();
+            if let Some(p) = browser_ptr(hwnd) {
+                if let Some(t) = (*p).tabs.iter().find(|t| t.id == id) {
+                    if t.retry_gen == gen && t.retry_url == url {
+                        t.navigate(&url);
+                    }
+                }
             }
             LRESULT(0)
         }
