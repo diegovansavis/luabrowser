@@ -59,6 +59,17 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+; Atalhos do Lua/nome antigo, inclusive o fixado na barra de tarefas.
+; O codigo de desinstalacao desafixa pelo Shell antes desta limpeza para
+; nao deixar icone fantasma preso na barra.
+Type: files; Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Lua Browser.lnk"
+Type: files; Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\VelozBrowser.lnk"
+Type: files; Name: "{autoprograms}\Lua Browser.lnk"
+Type: files; Name: "{autoprograms}\VelozBrowser.lnk"
+Type: files; Name: "{autoprograms}\Desinstalar o Lua Browser.lnk"
+Type: files; Name: "{autoprograms}\Desinstalar o VelozBrowser.lnk"
+Type: files; Name: "{autodesktop}\Lua Browser.lnk"
+Type: files; Name: "{autodesktop}\VelozBrowser.lnk"
 ; so o marcador pos-instalacao: favoritos, historico e configuracoes
 ; da pasta de dados nao sao apagados na desinstalacao
 Type: files; Name: "{localappdata}\VelozBrowser\pos-instalacao.flag"
@@ -162,6 +173,50 @@ begin
   end;
 end;
 
+procedure RemoveLuaShortcuts;
+var
+  ScriptPath, PsCmd: String;
+  ResultCode: Integer;
+begin
+  { Desafixa pelo Shell ANTES de apagar executavel/atalhos: so apagar o
+    .lnk da pasta User Pinned deixa o icone fantasma preso na barra,
+    porque o Explorer guarda o fixado tambem no registro Taskband.
+    So mexe em atalho cujo nome e Lua Browser/VelozBrowser ou cujo
+    destino e o executavel instalado; outros programas nao sao tocados. }
+  ScriptPath := ExpandConstant('{tmp}\lua_unpin.ps1');
+  SaveStringToFile(ScriptPath,
+    '$ErrorActionPreference = "SilentlyContinue"' + #13#10 +
+    '$shell = New-Object -ComObject Shell.Application' + #13#10 +
+    '$apps = $shell.Namespace("shell:::{4234d49b-0245-4df3-b780-3893943456e1}")' + #13#10 +
+    'foreach ($name in @("Lua Browser", "VelozBrowser")) {' + #13#10 +
+    '  $item = @($apps.Items() | Where-Object { $_.Name -eq $name }) | Select-Object -First 1' + #13#10 +
+    '  if ($item) { @($item.Verbs() | Where-Object { $_.Name.Replace("&", "") -match "Desafixar da barra de tarefas|Unpin from taskbar" }) | ForEach-Object { $_.DoIt() } }' + #13#10 +
+    '}' + #13#10 +
+    '$pinned = Join-Path $env:APPDATA "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"' + #13#10 +
+    '$dirs = @($pinned, [Environment]::GetFolderPath("Desktop"), (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"))' + #13#10 +
+    '$ws = New-Object -ComObject WScript.Shell' + #13#10 +
+    'foreach ($dir in $dirs) {' + #13#10 +
+    '  if (-not (Test-Path -LiteralPath $dir)) { continue }' + #13#10 +
+    '  foreach ($lnk in @(Get-ChildItem -LiteralPath $dir -Filter "*.lnk" -File)) {' + #13#10 +
+    '    $target = ""' + #13#10 +
+    '    try { $target = [string]$ws.CreateShortcut($lnk.FullName).TargetPath } catch { }' + #13#10 +
+    '    $isLua = ($lnk.BaseName -in @("Lua Browser", "VelozBrowser", "Desinstalar o Lua Browser", "Desinstalar o VelozBrowser")) -or ($target -like "*\Programs\VelozBrowser\velozbrowser.exe")' + #13#10 +
+    '    if (-not $isLua) { continue }' + #13#10 +
+    '    if ($dir -eq $pinned) {' + #13#10 +
+    '      $folder = $shell.Namespace($dir)' + #13#10 +
+    '      if ($folder) { $pinnedItem = $folder.ParseName($lnk.Name); if ($pinnedItem) { $pinnedItem.InvokeVerb("taskbarunpin") } }' + #13#10 +
+    '    }' + #13#10 +
+    '    Remove-Item -LiteralPath $lnk.FullName -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '  }' + #13#10 +
+    '}' + #13#10 +
+    'Add-Type -Namespace LuaShell -Name Notify -MemberDefinition "[DllImport(''shell32.dll'')] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);"' + #13#10 +
+    '[LuaShell.Notify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)' + #13#10,
+    False);
+  PsCmd := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ScriptPath + '"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  DeleteFile(ScriptPath);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
@@ -170,5 +225,12 @@ begin
   begin
     Exec('taskkill.exe', '/F /IM velozbrowser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Sleep(800);
+    RemoveLuaShortcuts;
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    { Segunda passada: remove qualquer atalho orfao recriado pelo Shell
+      durante a desafixacao e avisa o Explorer de novo. }
+    RemoveLuaShortcuts;
   end;
 end;
