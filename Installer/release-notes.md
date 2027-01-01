@@ -1,2 +1,3 @@
-1. Barra de endereço mais estreita e com bordas bem redondas, igual ao Chrome, mantendo a identidade marinho e dourada do Lua. Cadeado, escudo e estrela continuam alinhados dentro da barra.
-2. Ícones nítidos: o Lua agora reconhece a escala de cada monitor (DPI) e desenha na resolução real, sem o Windows ampliar a janela como imagem borrada. Traço dos ícones mais fino e definido, igual navegador de verdade.
+1. Interface no tamanho certo de novo, mantendo os ícones nítidos: o Lua agora escala abas, barra de endereço, favoritos, menus e janelas pela escala do monitor (125%, 150%), sem ficar pequeno demais.
+2. Favoritos nunca somem sozinhos: favoritar um site não apaga mais os outros importados, e o menu de continuação (>>) mostra todos os favoritos, com rolagem, sem cortar a lista.
+3. Janelas sem sobreposição: Configurações, Importar, Favoritos, Extensões e Conta abrem uma só por vez, no tamanho certo e centralizadas.

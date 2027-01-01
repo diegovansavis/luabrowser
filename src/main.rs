@@ -40,7 +40,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -63,11 +63,26 @@ pub const WM_VZ_RETRY_NAV: u32 = WM_APP + 16;
 pub const WM_VZ_EXT_INSTALL: u32 = WM_APP + 17;
 pub const WM_VZ_EXT_READY: u32 = WM_APP + 18;
 
-const TAB_H: i32 = 46;
-const TOOL_H: i32 = 50;
-const FAV_H: i32 = 38;
-const BTN: i32 = 38;
-const OMNI_H: i32 = 34;
+// Escala da interface pelo DPI do monitor: sem isto, ao declarar
+// PerMonitorV2 (icones nitidos) o Windows para de ampliar a janela
+// como imagem e tudo fica pequeno demais em escala 125%/150%.
+// As medidas do desenho sao em px logicos (96 DPI) e sc() converte.
+static UI_SCALE_PCT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(100);
+fn sc(v: i32) -> i32 {
+    let pct = UI_SCALE_PCT.load(std::sync::atomic::Ordering::SeqCst);
+    ((v as i64 * pct as i64 + 50) / 100) as i32
+}
+fn update_ui_scale(hwnd: HWND) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+    if dpi > 0 {
+        UI_SCALE_PCT.store((dpi * 100 / 96).clamp(100, 300), std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn tab_h() -> i32 { sc(46) }
+fn tool_h() -> i32 { sc(50) }
+fn fav_h() -> i32 { sc(38) }
+fn btn_sz() -> i32 { sc(38) }
+fn omni_h() -> i32 { sc(34) }
 const MIN_W: i32 = 860;
 const MIN_H: i32 = 540;
 const ID_EDIT: i32 = 100;
@@ -254,7 +269,7 @@ pub fn content_rect(hwnd: HWND) -> RECT {
         let _ = GetClientRect(hwnd, &mut rc);
         let top = match browser_ptr(hwnd) {
             Some(p) => compute_layout(hwnd, &*p).chrome_h,
-            None => TAB_H + TOOL_H + FAV_H,
+            None => tab_h() + tool_h() + fav_h(),
         };
         RECT { left: 0, top, right: rc.right, bottom: rc.bottom }
     }
@@ -279,6 +294,7 @@ fn rr(x: i32, y: i32, w: i32, h: i32) -> RECT {
 }
 
 pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
+    update_ui_scale(hwnd);
     let mut rc = RECT::default();
     unsafe { let _ = GetClientRect(hwnd, &mut rc); }
     let w = rc.right - rc.left;
@@ -291,67 +307,67 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     // Muitas abas: encolhem ate o minimo e o excedente rola na horizontal
     // (rodinha do mouse sobre a faixa), sem sumir com nenhuma aba.
     let n = b.tabs.len().max(1);
-    let gaps = 6 * n as i32;
-    let avail = (w - 64 - 92 - gaps).max(180); // reserva pilula da versao no canto direito
+    let gaps = sc(6) * n as i32;
+    let avail = (w - sc(64) - sc(92) - gaps).max(sc(180)); // reserva pilula da versao no canto direito
     let mut widths: Vec<i32> = b.tabs.iter().map(|t| {
         let title = if t.private { format!("Anon · {}", t.title) } else { t.title.clone() };
-        (text_w_pub(&title, 13) + 66).clamp(150, 240)
+        (text_w_pub(&title, 13) + sc(66)).clamp(sc(150), sc(240))
     }).collect();
     let sum: i32 = widths.iter().sum::<i32>() + gaps;
     if sum > avail && !widths.is_empty() {
         let f = avail as f64 / sum as f64;
-        for wi in &mut widths { *wi = ((*wi as f64 * f) as i32).max(72); }
+        for wi in &mut widths { *wi = ((*wi as f64 * f) as i32).max(sc(72)); }
     }
     // total real da faixa (para limitar a rolagem)
-    let total_w: i32 = widths.iter().sum::<i32>() + 6 * widths.len() as i32;
-    let max_scroll = (total_w - (w - 64 - 92)).max(0);
+    let total_w: i32 = widths.iter().sum::<i32>() + sc(6) * widths.len() as i32;
+    let max_scroll = (total_w - (w - sc(64) - sc(92))).max(0);
     let scroll = TAB_SCROLL.with(|s| {
         let cur = s.get();
         let c = cur.clamp(0, max_scroll);
         if c != cur { s.set(c); }
         c
     });
-    let mut x = 10 - scroll;
+    let mut x = sc(10) - scroll;
     for (i, wi) in widths.iter().enumerate() {
         if i >= b.tabs.len() { break; }
         let tw = *wi;
-        if tw >= 72 {
-            l.tabs.push((rr(x, 6, tw, TAB_H - 8), i));
+        if tw >= sc(72) {
+            l.tabs.push((rr(x, sc(6), tw, tab_h() - sc(8)), i));
         }
-        x += tw + 6;
+        x += tw + sc(6);
     }
     // botao "+" logo depois da ultima aba, como navegador de verdade
-    let plus_x = (x + 2).clamp(10, (w - 44 - 92).max(10));
-    l.btns.push((rr(plus_x, 8, 34, TAB_H - 12), B_NEWTAB));
+    let plus_x = (x + sc(2)).clamp(sc(10), (w - sc(44) - sc(92)).max(sc(10)));
+    l.btns.push((rr(plus_x, sc(8), sc(34), tab_h() - sc(12)), B_NEWTAB));
 
     // ---- toolbar: botoes 32px com mesmo passo e espacamento
-    let ty = TAB_H;
-    let by = ty + (TOOL_H - BTN) / 2;
-    let mut bx = 10;
+    let ty = tab_h();
+    let by = ty + (tool_h() - btn_sz()) / 2;
+    let mut bx = sc(10);
     for code in [B_BACK, B_FWD, B_RELOAD, B_HOME] {
-        l.btns.push((rr(bx, by, BTN, BTN), code));
-        bx += BTN + 4;
+        l.btns.push((rr(bx, by, btn_sz(), btn_sz()), code));
+        bx += btn_sz() + sc(4);
     }
     // cluster da direita: extensoes, perfil, downloads e menu
-    l.btns.push((rr(w - 10 - BTN, by, BTN, BTN), B_MENU));
-    l.btns.push((rr(w - 10 - BTN * 2 - 6, by, BTN, BTN), B_DL));
-    l.btns.push((rr(w - 10 - BTN * 3 - 12, by, BTN, BTN), B_PROFILE));
-    l.btns.push((rr(w - 10 - BTN * 4 - 18, by, BTN, BTN), B_EXT));
+    l.btns.push((rr(w - sc(10) - btn_sz(), by, btn_sz(), btn_sz()), B_MENU));
+    l.btns.push((rr(w - sc(10) - btn_sz() * 2 - sc(6), by, btn_sz(), btn_sz()), B_DL));
+    l.btns.push((rr(w - sc(10) - btn_sz() * 3 - sc(12), by, btn_sz(), btn_sz()), B_PROFILE));
+    l.btns.push((rr(w - sc(10) - btn_sz() * 4 - sc(18), by, btn_sz(), btn_sz()), B_EXT));
 
     // ---- barra de endereco em pílula: cadeado + texto + escudo + estrela
-    let omni_l = bx + 8;
-    let omni_r = w - 10 - BTN * 4 - 18 - 10;
-    l.omni = rr(omni_l, ty + (TOOL_H - OMNI_H) / 2, (omni_r - omni_l).max(120), OMNI_H);
+    let omni_l = bx + sc(8);
+    let omni_r = w - sc(10) - btn_sz() * 4 - sc(18) - sc(10);
+    l.omni = rr(omni_l, ty + (tool_h() - omni_h()) / 2, (omni_r - omni_l).max(sc(120)), omni_h());
     // controle de texto: deixa espaco para cadeado (esq) e escudo+estrela (dir)
-    l.edit = rr(l.omni.left + 38, l.omni.top + 5, (l.omni.right - l.omni.left - 38 - 76).max(60), OMNI_H - 10);
+    l.edit = rr(l.omni.left + sc(38), l.omni.top + sc(5), (l.omni.right - l.omni.left - sc(38) - sc(76)).max(sc(60)), omni_h() - sc(10));
     // escudo e estrela dentro da barra, no mesmo padrao de icone
-    l.btns.push((rr(l.omni.right - 70, l.omni.top + 3, 34, OMNI_H - 6), B_SHIELD));
-    l.btns.push((rr(l.omni.right - 34, l.omni.top + 3, 32, OMNI_H - 6), B_FAV));
+    l.btns.push((rr(l.omni.right - sc(70), l.omni.top + sc(3), sc(34), omni_h() - sc(6)), B_SHIELD));
+    l.btns.push((rr(l.omni.right - sc(34), l.omni.top + sc(3), sc(32), omni_h() - sc(6)), B_FAV));
 
     // ---- barra de favoritos: sempre visivel embaixo do endereco,
     // igual Chrome. Pastas viram uma pilula so (primeira ocorrencia),
     // mantendo a ordem importada; o resto vai para o botao >>.
-    let mut y = TAB_H + TOOL_H;
+    let mut y = tab_h() + tool_h();
     {
         // entradas da barra: (indice inicial, rotulo, pasta?)
         let mut entries: Vec<(usize, String, bool)> = Vec::new();
@@ -364,28 +380,28 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
                 entries.push((i, f.folder.clone(), true));
             }
         }
-        let mut fx = 10;
+        let mut fx = sc(10);
         for (ei, (i, label, is_folder)) in entries.iter().enumerate() {
-            let tw = text_w_pub(label.as_str(), 12) + 40;
+            let tw = text_w_pub(label.as_str(), 12) + sc(40);
             // havendo mais favoritos depois, o espaco da flechinha (>>)
             // fica reservado SEMPRE: favorito nenhum invade o lugar dela
-            let reserve = if ei + 1 < entries.len() { 50 } else { 10 };
-            let fw = tw.clamp(76, 190).min(w - fx - reserve);
-            if fw < 56 {
+            let reserve = if ei + 1 < entries.len() { sc(50) } else { sc(10) };
+            let fw = tw.clamp(sc(76), sc(190)).min(w - fx - reserve);
+            if fw < sc(56) {
                 l.fav_overflow_from = Some(*i);
                 break;
             }
-            l.favs.push((rr(fx, y + 5, fw, FAV_H - 10), *i, label.clone(), *is_folder));
-            fx += fw + 6;
-            if ei + 1 < entries.len() && fx > w - 50 - 56 {
+            l.favs.push((rr(fx, y + sc(5), fw, fav_h() - sc(10)), *i, label.clone(), *is_folder));
+            fx += fw + sc(6);
+            if ei + 1 < entries.len() && fx > w - sc(50) - sc(56) {
                 l.fav_overflow_from = Some(entries[ei + 1].0);
                 break;
             }
         }
         if l.fav_overflow_from.is_some() {
-            l.btns.push((rr(w - 44, y + 3, 34, FAV_H - 6), B_FAVOVER));
+            l.btns.push((rr(w - sc(44), y + sc(3), sc(34), fav_h() - sc(6)), B_FAVOVER));
         }
-        y += FAV_H;
+        y += fav_h();
     }
     l.chrome_h = y;
     l.content = RECT { left: 0, top: y, right: w, bottom: rc.bottom - rc.top };
@@ -415,7 +431,7 @@ fn text_w_pub(s: &str, size: i32) -> i32 {
 
 fn make_font(px: i32) -> HFONT {
     unsafe {
-        CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CreateFontW(-sc(px), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, 0, w!("Segoe UI"))
     }
 }
@@ -449,7 +465,7 @@ fn txt(hdc: HDC, s: &str, r: RECT, color: COLORREF, size: i32, center: bool, bol
 
 fn make_font_bold(px: i32, bold: bool) -> HFONT {
     unsafe {
-        CreateFontW(-px, 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CreateFontW(-sc(px), 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, 0, w!("Segoe UI"))
     }
 }
@@ -523,9 +539,10 @@ fn fill_poly(hdc: HDC, pts: &[(i32, i32)], brush: HBRUSH) {
 /// Desenha um icone vetorial `kind` centralizado em (cx,cy), caixa `s` px.
 /// kind usa os codigos B_* da toolbar + icones extras do menu/sugestoes.
 unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
+    let s = sc(s);
     // Supersampling 4x: desenha grande sobre copia do fundo e reduz com
     // HALFTONE. Icone vetorial pequeno direto no GDI sai serrilhado/borrado.
-    if s >= 10 && s <= 40 {
+    if s >= 10 && s <= sc(40) {
         let big = s * 4;
         let mem = CreateCompatibleDC(Some(hdc));
         if !mem.is_invalid() {
@@ -855,7 +872,7 @@ fn set_hover(hwnd: HWND, code: i32, l: Option<&Layout>) {
             None => {
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                let top = rr(0, 0, rc.right, TAB_H + TOOL_H + FAV_H);
+                let top = rr(0, 0, rc.right, tab_h() + tool_h() + fav_h());
                 let _ = InvalidateRect(Some(hwnd), Some(&top), false);
             }
         }
@@ -925,7 +942,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let _ = FillRect(hdc, &rc_all, bg);
         let _ = DeleteObject(bg.into());
         let bg2 = CreateSolidBrush(pal.chrome2);
-        let rc_tool = rr(0, TAB_H, l.content.right, TOOL_H + FAV_H);
+        let rc_tool = rr(0, tab_h(), l.content.right, tool_h() + fav_h());
         let _ = FillRect(hdc, &rc_tool, bg2);
         let _ = DeleteObject(bg2.into());
 
@@ -939,41 +956,41 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let t = &b.tabs[*ti];
             let fill = if active { pal.tab_act } else if h { pal.tab_hov } else { pal.tab };
             let br = CreateSolidBrush(fill);
-            round_fill(hdc, *r, 11, br);
+            round_fill(hdc, *r, sc(11), br);
             if active {
                 let gb = CreateSolidBrush(pal.accent2);
-                round_fill(hdc, rr(r.left + 14, r.bottom - 3, (r.right - r.left - 28).max(10), 3), 2, gb);
+                round_fill(hdc, rr(r.left + sc(14), r.bottom - sc(3), (r.right - r.left - sc(28)).max(sc(10)), sc(3)), sc(2), gb);
                 let _ = DeleteObject(gb.into());
             }
             let _ = DeleteObject(br.into());
             // barra de identidade da aba anonima
             if t.private {
                 let pb = CreateSolidBrush(pal.accent2);
-                round_fill(hdc, rr(r.left + 5, r.top + 8, 3, r.bottom - r.top - 16), 2, pb);
+                round_fill(hdc, rr(r.left + sc(5), r.top + sc(8), sc(3), r.bottom - r.top - sc(16)), sc(2), pb);
                 let _ = DeleteObject(pb.into());
             }
             // avatar do site: favicon real; sem icone, quadrado com inicial
-            let av_x = r.left + 13;
+            let av_x = r.left + sc(13);
             let av_y = (r.top + r.bottom) / 2;
-            let drew = unsafe { crate::favicon::draw(hdc, &t.url, av_x - 8, av_y - 8, 16) };
+            let drew = unsafe { crate::favicon::draw(hdc, &t.url, av_x - sc(8), av_y - sc(8), sc(16)) };
             if !drew {
                 let av_br = CreateSolidBrush(if active { pal.accent } else { pal.hover });
-                round_fill(hdc, rr(av_x - 8, av_y - 8, 16, 16), 5, av_br);
+                round_fill(hdc, rr(av_x - sc(8), av_y - sc(8), sc(16), sc(16)), sc(5), av_br);
                 let _ = DeleteObject(av_br.into());
                 let initial = t.url
                     .trim_start_matches("https://").trim_start_matches("http://")
                     .split('/').next().unwrap_or("")
                     .chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
-                txt(hdc, &initial.to_string(), rr(av_x - 8, av_y - 9, 16, 18), if active { COLORREF(0x00FFFFFF) } else { pal.accent }, 10, true, true);
+                txt(hdc, &initial.to_string(), rr(av_x - sc(8), av_y - sc(9), sc(16), sc(18)), if active { COLORREF(0x00FFFFFF) } else { pal.accent }, 10, true, true);
             }
             // titulo
             let title = if t.private { format!("Anon · {}", t.title) } else { t.title.clone() };
             let orig_len = title.len();
             let mut tt = title;
-            let maxw = (r.right - r.left) - 52;
+            let maxw = (r.right - r.left) - sc(52);
             while !tt.is_empty() && text_w_pub(&tt, 13) > maxw { tt.pop(); }
             if tt.len() < orig_len { tt.push('…'); }
-            let mut tr = RECT { left: r.left + 30, top: r.top, right: r.right - 26, bottom: r.bottom };
+            let mut tr = RECT { left: r.left + sc(30), top: r.top, right: r.right - sc(26), bottom: r.bottom };
             let old = set_font(hdc, font_tab);
             let _ = SetBkMode(hdc, TRANSPARENT);
             let _ = SetTextColor(hdc, if active { pal.text } else { pal.text_dim });
@@ -982,9 +999,9 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let _ = SelectObject(hdc, old);
             // spinner de carregamento (arco girando) ou nada
             if t.loading {
-                let cx = r.right - 15;
+                let cx = r.right - sc(15);
                 let cy = (r.top + r.bottom) / 2;
-                let rr2 = 4;
+                let rr2 = sc(4);
                 let a0 = (spin as f64) * 0.35;
                 let sp_pen = pen_c(pal.accent, 2);
                 let mut prev: Option<(i32, i32)> = None;
@@ -998,7 +1015,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 let _ = DeleteObject(sp_pen.into());
             }
             // X de fechar vetorial (mais forte no hover/ativa)
-            let cx = r.right - 14;
+            let cx = r.right - sc(14);
             let cy = (r.top + r.bottom) / 2;
             let cc = if active || h { pal.text } else { pal.text_dim };
             icon(hdc, 38, cx, cy, 16, cc);
@@ -1006,9 +1023,9 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let _ = DeleteObject(font_tab.into());
         // versao instalada: pilula discreta no canto superior direito
         {
-            let vr = rr((win_w - 82).max(10), 8, 72, TAB_H - 16);
+            let vr = rr((win_w - sc(82)).max(sc(10)), sc(8), sc(72), tab_h() - sc(16));
             let vb = CreateSolidBrush(pal.hover);
-            round_fill(hdc, vr, 14, vb);
+            round_fill(hdc, vr, sc(14), vb);
             let _ = DeleteObject(vb.into());
             txt(hdc, concat!("v", env!("CARGO_PKG_VERSION")), vr, pal.text_dim, 12, true, true);
         }
@@ -1031,7 +1048,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cy = (r.top + r.bottom) / 2;
             if hov == B_NEWTAB as i32 {
                 let hb = CreateSolidBrush(pal.hover);
-                ell(hdc, cx, cy, 16, 16, hb);
+                ell(hdc, cx, cy, sc(16), sc(16), hb);
                 let _ = DeleteObject(hb.into());
             }
             icon(hdc, B_NEWTAB, cx, cy, 18, pal.text);
@@ -1050,14 +1067,14 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let omni_focused = GetFocus() == GetDlgItem(Some(hwnd), ID_EDIT).unwrap_or_default();
         let ob = CreateSolidBrush(pal.field);
         // pilula completa igual Chrome: elipse do RoundRect = altura da barra
-        round_stroke(hdc, l.omni, OMNI_H, ob, pen_c(if omni_focused { pal.accent } else { pal.field_brd }, if omni_focused { 2 } else { 1 }));
+        round_stroke(hdc, l.omni, omni_h(), ob, pen_c(if omni_focused { pal.accent } else { pal.field_brd }, if omni_focused { 2 } else { 1 }));
         let _ = DeleteObject(ob.into());
 
         // cadeado / aviso dentro da barra (esquerda)
         let url_now = b.active_tab().map(|t| t.url.clone()).unwrap_or_default();
         let secure = url_now.starts_with("https://");
         let warn = !url_now.is_empty() && !secure && !url_now.starts_with("about:") && !url_now.starts_with("file:") && !url_now.starts_with("data:");
-        let lcx = l.omni.left + 17;
+        let lcx = l.omni.left + sc(17);
         let lcy = (l.omni.top + l.omni.bottom) / 2;
         if warn {
             icon(hdc, 31, lcx, lcy, 15, pal.danger);
@@ -1073,7 +1090,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cy = (r.top + r.bottom) / 2;
             if hov == B_SHIELD as i32 {
                 let hb = CreateSolidBrush(pal.hover);
-                round_fill(hdc, *r, OMNI_H - 6, hb);
+                round_fill(hdc, *r, omni_h() - sc(6), hb);
                 let _ = DeleteObject(hb.into());
             }
             let n = b.active_tab().map(|t| adblock::blocked_count(t.id)).unwrap_or(0);
@@ -1091,7 +1108,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cy = (r.top + r.bottom) / 2;
             if hov == B_FAV as i32 {
                 let hb = CreateSolidBrush(pal.hover);
-                round_fill(hdc, *r, OMNI_H - 6, hb);
+                round_fill(hdc, *r, omni_h() - sc(6), hb);
                 let _ = DeleteObject(hb.into());
             }
             let is_fav = b.active_tab().map(|t| !t.url.is_empty() && b.favs.iter().any(|f| f.url == t.url)).unwrap_or(false);
@@ -1113,13 +1130,13 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         // endereco (mesmo vazia), pilulas com icone e nome
         {
             let strip = CreateSolidBrush(pal.fav);
-            let sr = rr(0, TAB_H + TOOL_H, rc_all.right, FAV_H);
+            let sr = rr(0, tab_h() + tool_h(), rc_all.right, fav_h());
             let oldb = SelectObject(hdc, strip.into());
             let _ = PatBlt(hdc, sr.left, sr.top, sr.right - sr.left, sr.bottom - sr.top, PATCOPY);
             let _ = SelectObject(hdc, oldb);
             let _ = DeleteObject(strip.into());
             if l.favs.is_empty() {
-                txt(hdc, "☆  Favoritos aparecem aqui — importe do Chrome pelo menu", rr(14, TAB_H + TOOL_H, 520, FAV_H), pal.text_dim, 12, false, false);
+                txt(hdc, "☆  Favoritos aparecem aqui — importe do Chrome pelo menu", rr(sc(14), tab_h() + tool_h(), sc(520), fav_h()), pal.text_dim, 12, false, false);
             }
         }
         if !l.favs.is_empty() {
@@ -1133,19 +1150,19 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 }
                 if let Some(f) = b.favs.get(*fi) {
                     if *is_folder {
-                        icon(hdc, 55, r.left + 15, (r.top + r.bottom) / 2, 18, pal.accent2);
+                        icon(hdc, 55, r.left + sc(15), (r.top + r.bottom) / 2, 18, pal.accent2);
                     } else {
-                        let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + 7, (r.top + r.bottom) / 2 - 8, 16) };
+                        let drew = unsafe { crate::favicon::draw(hdc, &f.url, r.left + sc(7), (r.top + r.bottom) / 2 - sc(8), sc(16)) };
                         if !drew {
                             crate::favicon::prefetch(&f.url, hwnd);
                             let av = CreateSolidBrush(pal.accent);
-                            ell(hdc, r.left + 15, (r.top + r.bottom) / 2, 7, 7, av);
+                            ell(hdc, r.left + sc(15), (r.top + r.bottom) / 2, sc(7), sc(7), av);
                             let _ = DeleteObject(av.into());
                             let ini = f.title.chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string();
-                            txt(hdc, &ini, rr(r.left + 7, (r.top + r.bottom) / 2 - 7, 16, 14), COLORREF(0x00FFFFFF), 10, true, true);
+                            txt(hdc, &ini, rr(r.left + sc(7), (r.top + r.bottom) / 2 - sc(7), sc(16), sc(14)), COLORREF(0x00FFFFFF), 10, true, true);
                         }
                     }
-                    let mut tr = RECT { left: r.left + 26, top: r.top, right: r.right - 8, bottom: r.bottom };
+                    let mut tr = RECT { left: r.left + sc(26), top: r.top, right: r.right - sc(8), bottom: r.bottom };
                     let old = set_font(hdc, font_f);
                     let _ = SetBkMode(hdc, TRANSPARENT);
                     let _ = SetTextColor(hdc, pal.text);
@@ -1221,7 +1238,7 @@ pub fn refresh_chrome(b: &mut Browser) {
         apply_titlebar_theme(b.hwnd);
         let mut rc = RECT::default();
         let _ = GetClientRect(b.hwnd, &mut rc);
-        let top = rr(0, 0, rc.right, TAB_H + TOOL_H + FAV_H + 2);
+        let top = rr(0, 0, rc.right, tab_h() + tool_h() + fav_h() + 2);
         let _ = InvalidateRect(Some(b.hwnd), Some(&top), false);
         sync_anim_timer(b.hwnd, b);
         // titulo da janela segue a aba ativa
@@ -1323,13 +1340,15 @@ fn navigate_active(b: &mut Browser, url: &str) {
 fn toggle_favorite(b: &mut Browser) {
     let Some(t) = b.active_tab() else { return };
     if t.url.is_empty() || t.private { return; }
-    let mut favs = b.favs.clone();
-    if let Some(i) = favs.iter().position(|f| f.url == t.url) {
-        favs.remove(i);
-    } else {
-        favs.insert(0, store::Favorite { title: if t.title.is_empty() { t.url.clone() } else { t.title.clone() }, url: t.url.clone(), folder: String::new() });
-        favs.truncate(30);
+    // base e a lista do disco mesclada com a da memoria: copia velha
+    // nunca apaga favorito importado/sincronizado depois
+    let mut favs = store::load_favorites();
+    for f in &b.favs {
+        if !favs.iter().any(|x| x.url == f.url && x.folder == f.folder) {
+            favs.push(f.clone());
+        }
     }
+    let favs = store::toggle_favorite_list(favs, &t.title, &t.url);
     store::save_favorites(&favs);
     b.favs = favs;
     refresh_chrome(b);
@@ -1731,6 +1750,7 @@ struct MenuModel {
     items: Vec<MItem>,
     target: isize,
     hot: i32,
+    scroll: i32,
     born: u32,
     kind: u8, // 1 favoritos-overflow, 2 pasta, 3 principal/outros
     anchor_screen: RECT,
@@ -1745,9 +1765,9 @@ fn close_open_menu() {
     if h != 0 { unsafe { let _ = DestroyWindow(HWND(h as *mut core::ffi::c_void)); } }
 }
 
-const ROW_H: i32 = 39;
-const MENU_W: i32 = 344;
-const MENU_PAD: i32 = 10;
+fn row_h() -> i32 { sc(39) }
+fn menu_w() -> i32 { sc(344) }
+fn menu_pad() -> i32 { sc(10) }
 
 fn menu_model(hwnd: HWND) -> Option<*mut MenuModel> {
     let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
@@ -1755,9 +1775,9 @@ fn menu_model(hwnd: HWND) -> Option<*mut MenuModel> {
 }
 
 fn menu_height(items: &[MItem]) -> i32 {
-    let mut h = MENU_PAD * 2;
+    let mut h = menu_pad() * 2;
     for it in items {
-        h += if it.sep { 13 } else { ROW_H };
+        h += if it.sep { sc(13) } else { row_h() };
     }
     h
 }
@@ -1772,7 +1792,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // cantos arredondados da janela-cartao
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left, rc.bottom - rc.top, 18, 18); {
+            let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left, rc.bottom - rc.top, sc(18), sc(18)); {
                 let _ = SetWindowRgn(hwnd, Some(rgn), true);
             }
             LRESULT(0)
@@ -1804,63 +1824,63 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let _ = SelectObject(hdc, oldb);
             let _ = SelectObject(hdc, oldp);
             let _ = DeleteObject(bp.into());
-            let mut y = MENU_PAD;
+            let mut y = menu_pad() - (*m).scroll;
             let font = make_font(13);
             let oldf = set_font(hdc, font);
             for (i, it) in (*m).items.iter().enumerate() {
                 if it.sep {
                     let sp = CreatePen(PS_SOLID, 1, pal.menu_line);
                     let op = SelectObject(hdc, sp.into());
-                    let _ = MoveToEx(hdc, MENU_PAD + 8, y + 6, None);
-                    let _ = LineTo(hdc, rc.right - MENU_PAD - 8, y + 6);
+                    let _ = MoveToEx(hdc, menu_pad() + sc(8), y + sc(6), None);
+                    let _ = LineTo(hdc, rc.right - menu_pad() - sc(8), y + sc(6));
                     let _ = SelectObject(hdc, op);
                     let _ = DeleteObject(sp.into());
-                    y += 13;
+                    y += sc(13);
                     continue;
                 }
-                let r = rr(MENU_PAD, y, MENU_W - MENU_PAD * 2, ROW_H - 4);
+                let r = rr(menu_pad(), y, menu_w() - menu_pad() * 2, row_h() - sc(4));
                 if i as i32 == (*m).hot {
                     let hb = CreateSolidBrush(pal.menu_hov);
-                    round_fill(hdc, r, 8, hb);
+                    round_fill(hdc, r, sc(8), hb);
                     let _ = DeleteObject(hb.into());
                 }
-                let cy = y + (ROW_H - 4) / 2;
+                let cy = y + (row_h() - sc(4)) / 2;
                 // icone vetorial
                 let icol = if it.danger { pal.danger } else { pal.text };
                 if !it.fav_url.is_empty() {
-                    let drew = unsafe { crate::favicon::draw(hdc, &it.fav_url, MENU_PAD + 12, cy - 8, 16) };
+                    let drew = unsafe { crate::favicon::draw(hdc, &it.fav_url, menu_pad() + sc(12), cy - sc(8), sc(16)) };
                     if !drew {
                         crate::favicon::prefetch(&it.fav_url, HWND((*m).target as *mut core::ffi::c_void));
                         let av = CreateSolidBrush(pal.accent);
-                        ell(hdc, MENU_PAD + 20, cy, 7, 7, av);
+                        ell(hdc, menu_pad() + sc(20), cy, sc(7), sc(7), av);
                         let _ = DeleteObject(av.into());
                         let ini = it.label.chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string();
-                        txt(hdc, &ini, rr(MENU_PAD + 12, cy - 7, 16, 14), COLORREF(0x00FFFFFF), 10, true, true);
+                        txt(hdc, &ini, rr(menu_pad() + sc(12), cy - sc(7), sc(16), sc(14)), COLORREF(0x00FFFFFF), 10, true, true);
                     }
                 } else {
-                    icon(hdc, it.icon, MENU_PAD + 20, cy, 15, icol);
+                    icon(hdc, it.icon, menu_pad() + sc(20), cy, 15, icol);
                 }
                 // check a esquerda do texto
-                let mut tx = MENU_PAD + 38;
+                let tx = menu_pad() + sc(38);
                 if it.checked {
                     let cp = pen_c(pal.accent, 2);
-                    poly(hdc, &[(MENU_PAD + 14, cy - 4), (MENU_PAD + 17, cy), (MENU_PAD + 24, cy - 7)], cp);
+                    poly(hdc, &[(menu_pad() + sc(14), cy - sc(4)), (menu_pad() + sc(17), cy), (menu_pad() + sc(24), cy - sc(7))], cp);
                     let _ = DeleteObject(cp.into());
                 }
                 // rotulo
                 let _ = SetBkMode(hdc, TRANSPARENT);
                 let _ = SetTextColor(hdc, if it.danger { pal.danger } else { pal.text });
                 let mut wv = wide(&it.label);
-                let mut tr = RECT { left: tx, top: y, right: rc.right - MENU_PAD - 70, bottom: y + ROW_H };
+                let mut tr = RECT { left: tx, top: y, right: rc.right - menu_pad() - sc(70), bottom: y + row_h() };
                 let _ = DrawTextW(hdc, &mut wv, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 // atalho a direita
                 if !it.shortcut.is_empty() {
                     let _ = SetTextColor(hdc, pal.text_dim);
                     let mut wvs = wide(&it.shortcut);
-                    let mut trs = RECT { left: rc.right - MENU_PAD - 66, top: y, right: rc.right - MENU_PAD - 6, bottom: y + ROW_H };
+                    let mut trs = RECT { left: rc.right - menu_pad() - sc(66), top: y, right: rc.right - menu_pad() - sc(6), bottom: y + row_h() };
                     let _ = DrawTextW(hdc, &mut wvs, &mut trs, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                 }
-                y += ROW_H;
+                y += row_h();
             }
             let _ = SelectObject(hdc, oldf);
             let _ = DeleteObject(font.into());
@@ -1876,10 +1896,10 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
             if let Some(m) = menu_model(hwnd) {
                 let mut idx = -1;
-                let mut y = MENU_PAD;
+                let mut y = menu_pad() - (*m).scroll;
                 for (i, it) in (*m).items.iter().enumerate() {
-                    let h = if it.sep { 13 } else { ROW_H };
-                    if !it.sep && pt.y >= y && pt.y < y + ROW_H && pt.x >= MENU_PAD && pt.x < MENU_W - MENU_PAD {
+                    let h = if it.sep { sc(13) } else { row_h() };
+                    if !it.sep && pt.y >= y && pt.y < y + row_h() && pt.x >= menu_pad() && pt.x < menu_w() - menu_pad() {
                         idx = i as i32;
                     }
                     y += h;
@@ -1933,11 +1953,11 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // menu de opcoes dele (abrir, editar, copiar, remover)
             let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
             if let Some(m) = menu_model(hwnd) {
-                let mut y = MENU_PAD;
+                let mut y = menu_pad() - (*m).scroll;
                 let mut found: Option<i32> = None;
                 for it in (*m).items.iter() {
-                    let h = if it.sep { 13 } else { ROW_H };
-                    if !it.sep && pt.y >= y && pt.y < y + ROW_H && (100..200).contains(&it.action) {
+                    let h = if it.sep { sc(13) } else { row_h() };
+                    if !it.sep && pt.y >= y && pt.y < y + row_h() && (100..200).contains(&it.action) {
                         found = Some(it.action - 100);
                     }
                     y += h;
@@ -1955,6 +1975,17 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            if let Some(m) = menu_model(hwnd) {
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let max_scroll = (menu_height(&(*m).items) - (rc.bottom - rc.top)).max(0);
+                (*m).scroll = ((*m).scroll - delta.signum() * row_h() * 3).clamp(0, max_scroll);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             if let Some(m) = menu_model(hwnd) {
                 let items = &(*m).items;
@@ -1969,6 +2000,19 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             if !items[h as usize].sep { break; }
                         }
                         (*m).hot = h;
+                        // garante o item focado visivel rolando o menu
+                        let mut iy = menu_pad();
+                        for (i, it) in items.iter().enumerate() {
+                            if i as i32 == h { break; }
+                            iy += if it.sep { sc(13) } else { row_h() };
+                        }
+                        let mut rc = RECT::default();
+                        let _ = GetClientRect(hwnd, &mut rc);
+                        let view_h = rc.bottom - rc.top;
+                        if iy - (*m).scroll < menu_pad() { (*m).scroll = (iy - menu_pad()).max(0); }
+                        if iy + row_h() - (*m).scroll > view_h - menu_pad() {
+                            (*m).scroll = iy + row_h() - view_h + menu_pad();
+                        }
                         unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
                     }
                     x if x == VK_RETURN.0 => {
@@ -2042,7 +2086,7 @@ fn show_menu_items_kind(hwnd: HWND, items: Vec<MItem>, anchor: RECT, kind: u8) {
         return;
     }
     close_open_menu();
-    let h = menu_height(&items);
+    let h_total = menu_height(&items);
     ensure_menu_class();
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -2053,17 +2097,18 @@ fn show_menu_items_kind(hwnd: HWND, items: Vec<MItem>, anchor: RECT, kind: u8) {
         let anchor_screen = RECT { left: a1.x, top: a1.y, right: pt.x, bottom: pt.y };
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-        let x = (pt.x - MENU_W).max(wa.left + 4).min(wa.right - MENU_W - 4);
+        let h = h_total.min((wa.bottom - wa.top - 8).max(sc(120)));
+        let x = (pt.x - menu_w()).max(wa.left + 4).min((wa.right - menu_w() - 4).max(wa.left + 4));
         let mut y = pt.y + 6;
+        if y + h > wa.bottom - 4 { y = (wa.bottom - h - 4).max(wa.top + 4); }
         if y < wa.top + 4 { y = wa.top + 4; }
-        if y + h > wa.bottom - 4 { y = wa.bottom - h - 4; }
-        let model = Box::into_raw(Box::new(MenuModel { items, target: hwnd.0 as isize, hot: -1, born: GetTickCount(), kind, anchor_screen }));
+        let model = Box::into_raw(Box::new(MenuModel { items, target: hwnd.0 as isize, hot: -1, scroll: 0, born: GetTickCount(), kind, anchor_screen }));
         // Sem TOPMOST e com dono: trocar de janela/app esconde/fecha.
         let mw = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
             w!("VelozMenu"), PCWSTR::null(),
             WINDOW_STYLE(WS_POPUP.0),
-            x, y, MENU_W, h,
+            x, y, menu_w(), h,
             Some(hwnd), None, Some(HINSTANCE(hinst.0)), Some(model as *const core::ffi::c_void),
         ) { Ok(w) => w, Err(_) => { drop(Box::from_raw(model)); return; } };
         OPEN_MENU.store(mw.0 as isize, std::sync::atomic::Ordering::SeqCst);
@@ -2111,7 +2156,7 @@ fn show_menu(hwnd: HWND, b: &mut Browser) {
     items.push(mi_danger(30, "Sair", 35));
     let l = compute_layout(hwnd, b);
     let anchor = l.btns.iter().find(|(_, c)| *c == B_MENU).map(|(r, _)| *r)
-        .unwrap_or(rr(0, TOOL_H, 60, 10));
+        .unwrap_or(rr(0, tool_h(), 60, 10));
     show_menu_items(hwnd, items, anchor);
 }
 
@@ -2119,14 +2164,14 @@ fn show_favorites_overflow(hwnd: HWND, b: &mut Browser) {
     let l = compute_layout(hwnd, b);
     let from = l.fav_overflow_from.unwrap_or(0);
     let mut items: Vec<MItem> = Vec::new();
-    for (i, f) in b.favs.iter().enumerate().skip(from).take(18) {
+    for (i, f) in b.favs.iter().enumerate().skip(from) {
         items.push(mi_fav(100 + i as i32, &f.title, &f.url));
     }
     if items.is_empty() {
         items.push(mi(13, "Gerenciar favoritos", "", 45));
     }
     let anchor = l.btns.iter().find(|(_, c)| *c == B_FAVOVER).map(|(r, _)| *r)
-        .unwrap_or(rr(0, TAB_H + TOOL_H, 60, 10));
+        .unwrap_or(rr(0, tab_h() + tool_h(), 60, 10));
     show_menu_items_kind(hwnd, items, anchor, 1);
 }
 
@@ -2288,7 +2333,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, model as isize);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left, rc.bottom - rc.top, 18, 18); {
+            let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left, rc.bottom - rc.top, sc(18), sc(18)); {
                 let _ = SetWindowRgn(hwnd, Some(rgn), true);
             }
             LRESULT(0)
@@ -2417,7 +2462,7 @@ fn show_shield_panel(hwnd: HWND, b: &mut Browser) {
     if let Some((r, _)) = l.btns.iter().find(|(_, c)| *c == B_SHIELD) {
         pt = POINT { x: r.left, y: r.bottom };
     } else {
-        pt = POINT { x: 100, y: TOOL_H };
+        pt = POINT { x: 100, y: tool_h() };
     }
     unsafe {
         let _ = ClientToScreen(hwnd, &mut pt);
@@ -2467,16 +2512,57 @@ fn centered_rect(owner: HWND, ww: i32, wh: i32) -> (i32,i32) {
 /// usa as métricas reais da moldura daquele estilo.
 fn outer_size(style: WINDOW_STYLE, ex_style: WINDOW_EX_STYLE, cw: i32, ch: i32) -> (i32, i32) {
     unsafe {
-        let mut rc = RECT { left: 0, top: 0, right: cw, bottom: ch };
+        // cw/ch sao medidas logicas do desenho: escalam pelo DPI
+        let mut rc = RECT { left: 0, top: 0, right: sc(cw), bottom: sc(ch) };
         if AdjustWindowRectEx(&mut rc, style, false, ex_style).is_ok() {
             (rc.right - rc.left, rc.bottom - rc.top)
         } else {
-            (cw, ch + 40)
+            (sc(cw), sc(ch) + sc(40))
         }
     }
 }
 fn dark_title(hwnd: HWND) {
     unsafe { let dark: i32 = if theme_dark() {1} else {0}; let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32); }
+}
+
+/// Escala posicao/tamanho dos controles filhos (criados em medidas
+/// logicas) pelo DPI, uma vez, antes de mostrar a janela auxiliar.
+/// Sem isto a janela cresce mas os controles ficam pequenos no canto.
+fn scale_children(hwnd: HWND) {
+    if UI_SCALE_PCT.load(std::sync::atomic::Ordering::SeqCst) <= 100 { return; }
+    unsafe extern "system" fn cb(child: HWND, lp: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let parent = HWND(lp.0 as *mut core::ffi::c_void);
+            let mut rc = RECT::default();
+            if GetWindowRect(child, &mut rc).is_ok() {
+                let mut pt = POINT { x: rc.left, y: rc.top };
+                let _ = ScreenToClient(parent, &mut pt);
+                let _ = SetWindowPos(child, None, sc(pt.x), sc(pt.y),
+                    sc(rc.right - rc.left), sc(rc.bottom - rc.top),
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            windows::core::BOOL(1)
+        }
+    }
+    unsafe { let _ = EnumChildWindows(Some(hwnd), Some(cb), LPARAM(hwnd.0 as isize)); }
+}
+
+/// Janela auxiliar unica: se ja existe, traz para frente em vez de
+/// abrir outra por cima (sobreposicao feia que o Diego mostrou).
+fn focus_existing(class: PCWSTR) -> bool {
+    focus_existing_title(class, None)
+}
+fn focus_existing_title(class: PCWSTR, title: Option<PCWSTR>) -> bool {
+    unsafe {
+        if let Ok(h) = FindWindowW(class, title.unwrap_or(PCWSTR::null())) {
+            if !h.is_invalid() && IsWindow(Some(h)).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+                let _ = SetForegroundWindow(h);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn mk_static(hwnd: HWND, text: &str, r: RECT) {
@@ -2587,27 +2673,27 @@ fn draw_list_item(di: &DRAWITEMSTRUCT) {
         let selected = (di.itemState.0 & ODS_SELECTED.0) != 0;
         if selected {
             let sb = CreateSolidBrush(blend(pal.accent, pal.menu_bg, 16));
-            round_fill(di.hDC, rr(rc.left + 4, rc.top + 3, rc.right - rc.left - 8, rc.bottom - rc.top - 6), 12, sb);
+            round_fill(di.hDC, rr(rc.left + sc(4), rc.top + sc(3), rc.right - rc.left - sc(8), rc.bottom - rc.top - sc(6)), sc(12), sb);
             let _ = DeleteObject(sb.into());
             let ab = CreateSolidBrush(pal.accent2);
-            round_fill(di.hDC, rr(rc.left + 4, rc.top + 10, 4, rc.bottom - rc.top - 20), 2, ab);
+            round_fill(di.hDC, rr(rc.left + sc(4), rc.top + sc(10), sc(4), rc.bottom - rc.top - sc(20)), sc(2), ab);
             let _ = DeleteObject(ab.into());
         }
         // circulo com inicial
-        let cx = rc.left + 30;
+        let cx = rc.left + sc(30);
         let cy = (rc.top + rc.bottom) / 2;
         let av = CreateSolidBrush(if selected { pal.accent } else { pal.hover });
-        ell(di.hDC, cx, cy, 16, 16, av);
+        ell(di.hDC, cx, cy, sc(16), sc(16), av);
         let _ = DeleteObject(av.into());
         let initial = title.trim_start_matches("📁 ").chars().next().unwrap_or('•').to_uppercase().next().unwrap_or('•');
-        txt(di.hDC, &initial.to_string(), rr(cx - 16, cy - 11, 32, 22), if selected { rgb(0xFF,0xFF,0xFF) } else { pal.accent }, 13, true, true);
-        let tx = rc.left + 58;
-        let tw = rc.right - tx - 14;
+        txt(di.hDC, &initial.to_string(), rr(cx - sc(16), cy - sc(11), sc(32), sc(22)), if selected { rgb(0xFF,0xFF,0xFF) } else { pal.accent }, 13, true, true);
+        let tx = rc.left + sc(58);
+        let tw = rc.right - tx - sc(14);
         if sub.is_empty() {
             txt(di.hDC, &title, rr(tx, rc.top, tw, rc.bottom - rc.top), pal.text, 13, false, selected);
         } else {
-            txt(di.hDC, &title, rr(tx, rc.top + 5, tw, 22), pal.text, 13, false, true);
-            txt(di.hDC, &sub, rr(tx, rc.top + 27, tw, 18), pal.text_dim, 11, false, false);
+            txt(di.hDC, &title, rr(tx, rc.top + sc(5), tw, sc(22)), pal.text, 13, false, true);
+            txt(di.hDC, &sub, rr(tx, rc.top + sc(27), tw, sc(18)), pal.text_dim, 11, false, false);
         }
     }
 }
@@ -2633,6 +2719,7 @@ fn open_list_window(owner: HWND, kind: i32) {
         }
         let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",6=>"Importar de outro navegador — Lua Browser",_=>"Downloads"};
         let wv = wide(title);
+        if focus_existing_title(cls, Some(PCWSTR(wv.as_ptr()))) { return; }
         // área útil desejada; o tamanho externo soma título e bordas
         let (cw, ch) = (680, if kind==6{600}else if kind==3||kind==2{590}else{530});
         let (ww, wh) = outer_size(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cw, ch);
@@ -2651,6 +2738,7 @@ fn open_list_window(owner: HWND, kind: i32) {
         ) { Ok(h) => h, Err(_) => return };
         let dark: i32 = if theme_dark() {1} else {0};
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const core::ffi::c_void, std::mem::size_of::<i32>() as u32);
+        scale_children(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
     }
@@ -2737,7 +2825,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 24, lb_y, 632, lb_h, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
-            let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(if kind == 6 { 46 } else { 52 })));
+            let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(sc(if kind == 6 { 46 } else { 52 }) as isize)));
             for (label, _) in &items {
                 let wv = wide(label);
                 let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
@@ -3153,13 +3241,14 @@ fn sync_account(hwnd:HWND)->Result<String,String>{
  Ok("Favoritos, pastas e configurações sincronizados. Senhas de sites não sincronizam.".into())
 }
 fn open_account_window(owner:HWND){unsafe{
+ if focus_existing(w!("LuaAccount")) { return; }
  let hinst=HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
  let cls=w!("LuaAccount");
  let _=RegisterClassExW(&WNDCLASSEXW{cbSize:std::mem::size_of::<WNDCLASSEXW>()as u32,style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(account_proc),hInstance:hinst,hIcon:LoadIconW(Some(hinst),PCWSTR(1usize as *const u16)).unwrap_or_default(),hCursor:LoadCursorW(None,IDC_ARROW).unwrap_or_default(),hbrBackground:CreateSolidBrush(COLORREF(0x0038302B)),lpszClassName:cls,..Default::default()});
  let (ww,wh)=outer_size(WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),640,730);
  let (x,y)=centered_rect(owner,ww,wh);let title=wide("Conta Lua Browser");
  let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),cls,PCWSTR(title.as_ptr()),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,ww,wh,Some(owner),None,Some(hinst),None){Ok(h)=>h,Err(_)=>return};
- dark_title(hwnd);let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);
+ dark_title(hwnd);scale_children(hwnd);let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);
 }}
 unsafe extern "system" fn account_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
  match msg{
@@ -3267,6 +3356,7 @@ fn check_val(hwnd: HWND, id: i32) -> bool {
 
 fn open_settings_window(owner: HWND) {
     unsafe {
+        if focus_existing(w!("VelozSettings")) { return; }
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let hinst = HINSTANCE(hinst.0);
         let cls = w!("VelozSettings");
@@ -3362,7 +3452,7 @@ fn open_settings_window(owner: HWND) {
         mk_button(hwnd, "Apagar todos os dados", ID_CLEAR, rr(452, y, 200, 48));
         mk_static(hwnd, "Apagar todos os dados remove histórico, favoritos, downloads e dados dos sites. Tornar padrão abre a tela oficial do Windows, sem forçar.", rr(28, y, 400, 48));
         dark_title(hwnd);
-
+        scale_children(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
     }
@@ -3409,8 +3499,8 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 ID_CANCEL => { let _ = DestroyWindow(hwnd); }
                 ID_DEFAULT_BROWSER => open_default_browser_settings(),
-                ID_IMPORT_CHROME => { import_chrome_ui(hwnd); let owner=owner_window(hwnd); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
-                ID_IMPORT_HTML => { import_html_ui(hwnd); let owner=owner_window(hwnd); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
+                ID_IMPORT_CHROME => { let owner=owner_window(hwnd); let _=DestroyWindow(hwnd); import_chrome_ui(owner); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
+                ID_IMPORT_HTML => { let owner=owner_window(hwnd); let _=DestroyWindow(hwnd); import_html_ui(owner); if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites(); refresh_chrome(&mut *b);} }
                 ID_CLEARDATA => {
                     let owner = owner_window(hwnd);
                     if let Some(b) = browser_ptr(owner) {
@@ -3509,6 +3599,7 @@ fn pick_folder(owner: HWND) -> Option<std::path::PathBuf> {
 
 fn open_extensions_window(owner: HWND) {
     unsafe {
+        if focus_existing(w!("LuaExtensions")) { return; }
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let hinst = HINSTANCE(hinst.0);
         let cls = w!("LuaExtensions");
@@ -3533,6 +3624,7 @@ fn open_extensions_window(owner: HWND) {
             Some(owner), None, Some(hinst), None,
         ) { Ok(h) => h, Err(_) => return };
         dark_title(hwnd);
+        scale_children(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
     }
@@ -3550,7 +3642,7 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 24, 122, 632, 320, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
-            let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(52)));
+            let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(sc(52) as isize)));
             mk_button(hwnd, "Chrome Web Store", 44, rr(24, 458, 142, 48));
             mk_button(hwnd, "Instalar de pasta…", 40, rr(176, 458, 142, 48));
             mk_button(hwnd, "Ativar/Desligar", 41, rr(328, 458, 142, 48));
@@ -4138,15 +4230,15 @@ fn paint_update_dialog(hwnd: HWND) {
 
         // selo redondo com seta de atualização, no acento do navegador
         let seal = CreateSolidBrush(rgb(0x1A, 0x6F, 0xD6));
-        ell(hdc, 48, 48, 24, 24, seal);
+        ell(hdc, sc(48), sc(48), sc(24), sc(24), seal);
         let _ = DeleteObject(seal.into());
-        icon(hdc, B_RELOAD, 48, 48, 26, rgb(0xFF, 0xFF, 0xFF));
+        icon(hdc, B_RELOAD, sc(48), sc(48), 26, rgb(0xFF, 0xFF, 0xFF));
 
         // cartão das notas e cartão do progresso: arredondados, sem caixa cinza vazia
-        for card in [rr(24, 96, 512, 190), rr(24, 302, 512, 62)] {
+        for card in [rr(sc(24), sc(96), sc(512), sc(190)), rr(sc(24), sc(302), sc(512), sc(62))] {
             let fill = CreateSolidBrush(pal.menu_bg);
             let pen = pen_c(pal.menu_line, 1);
-            round_stroke(hdc, card, 18, fill, pen);
+            round_stroke(hdc, card, sc(18), fill, pen);
             let _ = DeleteObject(fill.into());
             let _ = DeleteObject(pen.into());
         }
@@ -4154,17 +4246,17 @@ fn paint_update_dialog(hwnd: HWND) {
         // barra de progresso em pílula desenhada à mão
         let (pct, _label) = update::progress();
         let pct = (pct as i32).clamp(0, 100);
-        let track = rr(40, 340, 480, 10);
+        let track = rr(sc(40), sc(340), sc(480), sc(10));
         let track_brush = CreateSolidBrush(pal.field);
-        round_fill(hdc, track, 10, track_brush);
+        round_fill(hdc, track, sc(10), track_brush);
         let _ = DeleteObject(track_brush.into());
         if pct > 0 {
-            let fill_w = ((track.right - track.left) * pct / 100).max(10);
+            let fill_w = ((track.right - track.left) * pct / 100).max(sc(10));
             let fill_brush = CreateSolidBrush(rgb(0x1A, 0x6F, 0xD6));
-            round_fill(hdc, rr(track.left, track.top, fill_w, 10), 10, fill_brush);
+            round_fill(hdc, rr(track.left, track.top, fill_w, sc(10)), sc(10), fill_brush);
             let _ = DeleteObject(fill_brush.into());
         }
-        txt(hdc, &format!("{pct}%"), rr(466, 312, 54, 22), pal.text_dim, 12, true, true);
+        txt(hdc, &format!("{pct}%"), rr(sc(466), sc(312), sc(54), sc(22)), pal.text_dim, 12, true, true);
         let _ = EndPaint(hwnd, &ps);
     }
 }
@@ -4427,6 +4519,7 @@ fn show_update_dialog(owner: HWND) {
             }
         };
         UPDATE_DLG.store(dlg.0 as isize, std::sync::atomic::Ordering::SeqCst);
+        scale_children(dlg);
         let _ = EnableWindow(owner, false);
         let _ = ShowWindow(dlg, SW_SHOW);
         let _ = UpdateWindow(dlg);
@@ -4550,16 +4643,16 @@ unsafe extern "system" fn permission_dlg_proc(
             let _ = DeleteObject(bg.into());
             // selo redondo dourado com exclamação
             let seal = CreateSolidBrush(pal.accent2);
-            ell(hdc, 52, 54, 26, 26, seal);
+            ell(hdc, sc(52), sc(54), sc(26), sc(26), seal);
             let _ = DeleteObject(seal.into());
             let seal_text = if p != 0 { (*(p as *mut PermissionDlgModel)).seal } else { "!" };
-            txt(hdc, seal_text, rr(26, 28, 52, 52), rgb(0x1B, 0x21, 0x30), 30, true, true);
+            txt(hdc, seal_text, rr(sc(26), sc(28), sc(52), sc(52)), rgb(0x1B, 0x21, 0x30), 30, true, true);
             // cartão do corpo
             let body_h = if p != 0 { (*(p as *mut PermissionDlgModel)).body_h } else { 52 };
-            let card = rr(28, 104, rc.right - 56, body_h + 34);
+            let card = rr(sc(28), sc(104), rc.right - sc(56), sc(body_h + 34));
             let fill = CreateSolidBrush(pal.menu_bg);
             let pen = pen_c(pal.menu_line, 1);
-            round_stroke(hdc, card, 18, fill, pen);
+            round_stroke(hdc, card, sc(18), fill, pen);
             let _ = DeleteObject(fill.into());
             let _ = DeleteObject(pen.into());
             let _ = EndPaint(hwnd, &ps);
@@ -4756,6 +4849,7 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
             );
         }
 
+        scale_children(dlg);
         let _ = EnableWindow(owner, false);
         let _ = ShowWindow(dlg, SW_SHOW);
         let _ = UpdateWindow(dlg);
@@ -4795,6 +4889,15 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // trocou de monitor/escala: redesenha tudo no tamanho certo
+            update_ui_scale(hwnd);
+            let r = &*(lp.0 as *const RECT);
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            layout_controls(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_SIZE => {
@@ -5050,13 +5153,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = ScreenToClient(hwnd, &mut pt);
-            if pt.y >= 0 && pt.y < TAB_H {
+            if pt.y >= 0 && pt.y < tab_h() {
                 let delta = (wp.0 >> 16) as i16 as i32; // WHEEL_DELTA=120
                 let step = if delta > 0 { -90 } else { 90 };
                 TAB_SCROLL.with(|s| s.set((s.get() + step).max(0)));
                 if let Some(p) = browser_ptr(hwnd) {
                     let l = compute_layout(hwnd, &*p);
-                    let r = rr(0, 0, l.content.right, TAB_H);
+                    let r = rr(0, 0, l.content.right, tab_h());
                     unsafe { let _ = InvalidateRect(Some(hwnd), Some(&r), false); }
                 }
                 return LRESULT(0);
@@ -5072,7 +5175,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 SPIN.with(|s| s.set(s.get().wrapping_add(1)));
                 if let Some(p) = browser_ptr(hwnd) {
                     let l = compute_layout(hwnd, &*p);
-                    let r = rr(0, 0, l.content.right, TAB_H);
+                    let r = rr(0, 0, l.content.right, tab_h());
                     unsafe { let _ = InvalidateRect(Some(hwnd), Some(&r), false); }
                 }
             }

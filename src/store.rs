@@ -48,7 +48,30 @@ pub fn load_favorites() -> Vec<Favorite> {
 }
 
 pub fn save_favorites(f: &[Favorite]) {
+    // backup da lista anterior: favorito nunca some sem volta
+    let cur = data_dir().join("favorites.json");
+    if cur.exists() {
+        let _ = fs::copy(&cur, data_dir().join("favorites.json.bak"));
+    }
     write_json("favorites.json", &f);
+}
+
+/// Alterna um favorito SEM truncar a lista: o erro era truncate(30)
+/// depois de inserir, apagando os ultimos importados (38 na barra).
+/// Preserva todos os outros, na ordem, inclusive pastas.
+pub fn toggle_favorite_list(mut favs: Vec<Favorite>, title: &str, url: &str) -> Vec<Favorite> {
+    let pos = favs.iter().position(|f| f.url == url && f.folder.trim().is_empty())
+        .or_else(|| favs.iter().position(|f| f.url == url));
+    if let Some(i) = pos {
+        favs.remove(i);
+    } else {
+        favs.insert(0, Favorite {
+            title: if title.is_empty() { url.to_string() } else { title.to_string() },
+            url: url.to_string(),
+            folder: String::new(),
+        });
+    }
+    favs
 }
 
 // ---------------------------------------------------------------- historico
@@ -1145,6 +1168,25 @@ pub fn startup_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favoritar_nao_apaga_os_outros_importados() {
+        // 38 importados do Chrome: favoritar o Google nao pode
+        // truncar a lista nem sumir com os ultimos
+        let favs: Vec<Favorite> = (0..38).map(|i| Favorite {
+            title: format!("Site {i}"),
+            url: format!("https://site{i}.example/"),
+            folder: String::new(),
+        }).collect();
+        let out = toggle_favorite_list(favs, "Google", "https://www.google.com/");
+        assert_eq!(out.len(), 39);
+        assert_eq!(out[0].url, "https://www.google.com/");
+        assert_eq!(out[38].url, "https://site37.example/");
+        // desfavoritar remove so ele
+        let out = toggle_favorite_list(out, "Google", "https://www.google.com/");
+        assert_eq!(out.len(), 38);
+        assert_eq!(out[37].url, "https://site37.example/");
+    }
 
     #[test]
     fn pos_instalacao_abre_google_mesmo_com_sessao_antiga() {
