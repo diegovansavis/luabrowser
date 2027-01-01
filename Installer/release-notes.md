@@ -1,1 +1,1 @@
-1. Ao abrir, se o Lua ainda não for o navegador padrão, ele pergunta uma vez: Tornar padrão abre a tela oficial do Windows já no Lua Browser e Não encerra a pergunta para sempre, sem caixinha para marcar.
+1. Correção do navegador padrão: o Lua agora lê a escolha atual do Windows novo para HTTP e HTTPS, sem confiar na chave antiga que podia continuar dizendo Lua depois de outro navegador virar padrão. Ao abrir, se não for padrão e você não tiver clicado Não antes, ele pergunta Tornar padrão ou Não.

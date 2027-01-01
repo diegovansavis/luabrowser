@@ -3721,8 +3721,42 @@ pub fn register_default_browser_candidate() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
 }
 
+fn chosen_prog_id(latest: &str, legacy: &str) -> &str {
+    // Windows 11 novo grava a escolha real em UserChoiceLatest e pode
+    // deixar UserChoice velho para tras. Ex.: Lua vira padrao, depois
+    // Chrome vira padrao, mas a chave antiga continua LuaBrowserHTML;
+    // ler so ela fazia o Lua achar que ainda era padrao e nao perguntar.
+    if latest.trim().is_empty() { legacy.trim() } else { latest.trim() }
+}
+
+fn is_lua_prog_id(prog_id: &str) -> bool {
+    prog_id.trim().eq_ignore_ascii_case("LuaBrowserHTML")
+}
+
+fn default_from_prog_ids(http: &str, https: &str) -> bool {
+    is_lua_prog_id(http) && is_lua_prog_id(https)
+}
+
+fn should_ask_default_browser(prompt_never: bool, is_default: bool) -> bool {
+    !prompt_never && !is_default
+}
+
+fn protocol_prog_id(protocol: &str) -> String {
+    let base = format!(
+        "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{protocol}"
+    );
+    // Formato novo: UserChoiceLatest\ProgId\(Default).
+    let mut latest = reg_get_string(&format!("{base}\\UserChoiceLatest\\ProgId"), "");
+    if latest.trim().is_empty() {
+        // Reserva para builds que gravam ProgId como valor da chave.
+        latest = reg_get_string(&format!("{base}\\UserChoiceLatest"), "ProgId");
+    }
+    let legacy = reg_get_string(&format!("{base}\\UserChoice"), "ProgId");
+    chosen_prog_id(&latest, &legacy).to_string()
+}
+
 pub fn is_default_browser() -> bool {
-    reg_get_string("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "ProgId") == "LuaBrowserHTML"
+    default_from_prog_ids(&protocol_prog_id("http"), &protocol_prog_id("https"))
 }
 
 pub fn open_default_browser_settings() {
@@ -3759,6 +3793,31 @@ mod default_browser_tests {
         assert!(src.contains("registeredAppUser=LuaBrowser"));
         assert!(src.contains("ShellExecuteW(None"));
         assert!(!src.contains("Command::new(\"explorer\")\n        .arg(\"ms-settings:"));
+    }
+
+    #[test]
+    fn escolha_nova_vence_chave_antiga_http_e_https() {
+        // Lua foi padrao e depois Chrome virou padrao: a chave antiga
+        // continua Lua, a nova diz Chrome. Nao e mais padrao.
+        assert_eq!(super::chosen_prog_id("ChromeHTML", "LuaBrowserHTML"), "ChromeHTML");
+        assert!(!super::default_from_prog_ids(
+            super::chosen_prog_id("ChromeHTML", "LuaBrowserHTML"),
+            super::chosen_prog_id("ChromeHTML", "LuaBrowserHTML"),
+        ));
+        // Sem chave nova, vale a antiga; os dois protocolos precisam ser Lua.
+        assert!(super::default_from_prog_ids(
+            super::chosen_prog_id("", "LuaBrowserHTML"),
+            super::chosen_prog_id("", "LuaBrowserHTML"),
+        ));
+        assert!(!super::default_from_prog_ids("LuaBrowserHTML", "ChromeHTML"));
+        assert!(!super::default_from_prog_ids("ChromeHTML", "LuaBrowserHTML"));
+    }
+
+    #[test]
+    fn pergunta_so_se_nao_padrao_e_nao_clicou_nao() {
+        assert!(super::should_ask_default_browser(false, false));
+        assert!(!super::should_ask_default_browser(false, true));
+        assert!(!super::should_ask_default_browser(true, false));
     }
 }
 
@@ -5732,7 +5791,7 @@ fn main() {
         // encerra a pergunta para sempre, sem caixinha para marcar.
         {
             let mut st = store::load_settings();
-            if !st.default_browser_prompt_never && !is_default_browser() {
+            if should_ask_default_browser(st.default_browser_prompt_never, is_default_browser()) {
                 let (tornar, respondeu) = ask_dark_dialog(hwnd,
                     "Navegador padrão — Lua Browser",
                     "Deixar o Lua como navegador padrão?",
