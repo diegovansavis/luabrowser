@@ -332,6 +332,7 @@ impl Browser {
         wire_events(&webview, id, bptr);
         wire_permissions(&webview, hwnd);
         wire_passwords(&webview, hwnd, private);
+        wire_webstore(&webview, hwnd, private);
 
         // atalhos de navegador: teclas com Ctrl apertadas com a pagina em foco
         // chegam aqui; repassamos para a janela principal via mensagem.
@@ -455,6 +456,9 @@ impl Browser {
         };
         self.tabs[idx].controller = Some(ctl);
         self.tabs[idx].webview = Some(webview);
+        // Instalacao limpa: componentes Microsoft do motor nao contam
+        // como extensao do usuario e ficam desligados/removidos.
+        if !private { clean_builtin_extensions(self); }
         if let Some(w) = &self.tabs[idx].webview {
             let v = wide(&target);
             let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
@@ -1204,8 +1208,11 @@ fn profile7(b: &Browser) -> Option<ICoreWebView2Profile7> {
     profile.cast::<ICoreWebView2Profile7>().ok()
 }
 
-/// Lista extensoes instaladas no perfil (sincrono via espera com bombeamento).
-pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
+pub fn is_builtin_extension(name: &str) -> bool {
+    matches!(name.trim(), "Microsoft Clipboard Extension" | "Microsoft Edge PDF Viewer")
+}
+
+fn list_extensions_raw(b: &Browser) -> Vec<ExtInfo> {
     let Some(p7) = profile7(b) else { return Vec::new() };
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<ExtInfo>>));
     let slot2 = slot.clone();
@@ -1242,6 +1249,27 @@ pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
         pump_messages();
     }
     Vec::new()
+}
+
+/// Lista só extensões escolhidas pela pessoa. Clipboard/PDF são
+/// componentes internos do WebView2, não extensões instaladas no Lua.
+pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
+    list_extensions_raw(b).into_iter().filter(|e| !is_builtin_extension(&e.name)).collect()
+}
+
+/// Uma vez por abertura: tenta remover os componentes internos e, se o
+/// motor não deixar remover componente, desliga de forma persistente.
+/// Assim instalação nova nasce sem extensão nenhuma ativa/listada.
+pub fn clean_builtin_extensions(b: &Browser) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    for e in list_extensions_raw(b) {
+        if is_builtin_extension(&e.name) {
+            if remove_extension_inner(b, &e.id).is_err() && e.enabled {
+                let _ = set_extension_enabled_inner(b, &e.id, false);
+            }
+        }
+    }
 }
 
 fn pump_messages() {
@@ -1339,24 +1367,65 @@ fn find_extension(b: &Browser, id: &str) -> Option<ICoreWebView2BrowserExtension
     None
 }
 
-pub fn set_extension_enabled(b: &Browser, id: &str, enabled: bool) -> bool {
-    let Some(ext) = find_extension(b, id) else { return false };
-    let h = BrowserExtensionEnableCompletedHandler::create(Box::new(
-        |_r: windows::core::Result<()>| Ok(()),
-    ));
-    let ok = unsafe { ext.Enable(enabled, &h) }.is_ok();
+fn set_extension_enabled_inner(b: &Browser, id: &str, enabled: bool) -> Result<(), String> {
+    let ext = find_extension(b, id).ok_or("Extensão não encontrada no perfil.")?;
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
+    let slot2 = slot.clone();
+    let h = BrowserExtensionEnableCompletedHandler::create(Box::new(move |r: windows::core::Result<()>| {
+        *slot2.lock().unwrap() = Some(r.map_err(|e| format!("O motor recusou ({e:?}).")));
+        Ok(())
+    }));
+    unsafe { ext.Enable(enabled, &h) }.map_err(|e| format!("O motor recusou ({e:?})."))?;
     std::mem::forget(h);
-    ok
+    for _ in 0..400 {
+        if let Some(v) = slot.lock().unwrap().take() { return v; }
+        pump_messages();
+    }
+    Err("A operação demorou demais.".into())
 }
 
-pub fn remove_extension(b: &Browser, id: &str) -> bool {
-    let Some(ext) = find_extension(b, id) else { return false };
-    let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(
-        |_r: windows::core::Result<()>| Ok(()),
-    ));
-    let ok = unsafe { ext.Remove(&h) }.is_ok();
+pub fn set_extension_enabled(b: &Browser, id: &str, enabled: bool) -> Result<(), String> {
+    set_extension_enabled_inner(b, id, enabled)?;
+    // Confere o estado real antes de dizer que deu certo.
+    match list_extensions_raw(b).into_iter().find(|e| e.id == id) {
+        Some(e) if e.enabled == enabled => Ok(()),
+        Some(_) => Err("O motor não confirmou a mudança.".into()),
+        None => Err("Extensão não encontrada depois da mudança.".into()),
+    }
+}
+
+fn remove_extension_inner(b: &Browser, id: &str) -> Result<(), String> {
+    let ext = find_extension(b, id).ok_or("Extensão não encontrada no perfil.")?;
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
+    let slot2 = slot.clone();
+    let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r: windows::core::Result<()>| {
+        *slot2.lock().unwrap() = Some(r.map_err(|e| format!("O motor recusou remover ({e:?}).")));
+        Ok(())
+    }));
+    unsafe { ext.Remove(&h) }.map_err(|e| format!("O motor recusou remover ({e:?})."))?;
     std::mem::forget(h);
-    ok
+    for _ in 0..400 {
+        if let Some(v) = slot.lock().unwrap().take() { return v; }
+        pump_messages();
+    }
+    Err("A remoção demorou demais.".into())
+}
+
+/// Remove esperando o motor terminar e conferindo a lista depois.
+/// Era esse o erro: a lista recarregava antes da remoção assíncrona
+/// acabar e a extensão parecia continuar instalada.
+pub fn remove_extension(b: &Browser, id: &str) -> Result<(), String> {
+    remove_extension_inner(b, id)?;
+    if list_extensions_raw(b).iter().any(|e| e.id == id) {
+        return Err("O motor ainda lista a extensão depois de remover.".into());
+    }
+    // Pasta guardada pelo Lua para extensão da loja sai junto; pasta
+    // escolhida pela pessoa em outro lugar nunca é apagada.
+    if crate::webstore::valid_id(id) {
+        let dir = store::data_dir().join("extensions-store").join(id);
+        if dir.is_dir() { let _ = std::fs::remove_dir_all(dir); }
+    }
+    Ok(())
 }
 
 /// Imprimir a pagina da aba ativa (dialogo do proprio motor).
@@ -1478,6 +1547,54 @@ fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
 }
 
 
+
+/// Chrome Web Store dentro do Lua: o botão da loja chamaria o prompt
+/// nativo "Adicionar ao Microsoft Edge" e o download era interrompido.
+/// Interceptamos o clique, trocamos o rótulo para Lua e mandamos o ID
+/// para a janela principal baixar o pacote oficial e pedir permissão
+/// na nossa janela. Não fingimos ser Chrome.
+fn wire_webstore(webview: &ICoreWebView2, hwnd: HWND, private: bool) {
+    if private { return; }
+    let script = r#"(function(){if(window.__luaStore)return;window.__luaStore=1;
+      if(location.hostname!=='chromewebstore.google.com')return;
+      var labels=/^(usar no chrome|add to chrome|adicionar ao chrome|añadir a chrome)$/i;
+      function relabel(){document.querySelectorAll('button,[role=button]').forEach(function(b){
+        var t=(b.innerText||b.textContent||'').trim();
+        if(labels.test(t))b.textContent='Adicionar ao Lua';});}
+      relabel();new MutationObserver(relabel).observe(document.documentElement,{childList:true,subtree:true});
+      document.addEventListener('click',function(e){
+        var b=e.target.closest&&e.target.closest('button,[role=button]');if(!b)return;
+        var t=(b.innerText||b.textContent||'').trim();
+        if(!/^(adicionar ao lua|usar no chrome|add to chrome|adicionar ao chrome)$/i.test(t))return;
+        var m=location.pathname.match(/\/detail\/[^/]+\/([a-p]{32})/);if(!m)return;
+        e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
+        var h=document.querySelector('h1');
+        try{chrome.webview.postMessage(JSON.stringify({t:'cws-install',origin:location.origin,id:m[1],name:h?h.textContent.trim():''}))}catch(_){}
+      },true);
+    })();"#;
+    let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_r: windows::core::Result<()>, _id: String| Ok(())));
+    let wv = wide(script);
+    let _ = unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wv.as_ptr()), &h) };
+    std::mem::forget(h);
+    let mh = WebMessageReceivedEventHandler::create(Box::new(move |_wv: Option<ICoreWebView2>, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
+        let Some(a) = args else { return Ok(()) };
+        let mut msg = PWSTR::null();
+        if unsafe { a.TryGetWebMessageAsString(&mut msg) }.is_err() { return Ok(()); }
+        let text = take_pwstr(msg);
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
+        if v.get("t").and_then(|x| x.as_str()) != Some("cws-install") { return Ok(()); }
+        if v.get("origin").and_then(|x| x.as_str()) != Some("https://chromewebstore.google.com") { return Ok(()); }
+        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        if !crate::webstore::valid_id(id) { return Ok(()); }
+        let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("Extensão").replace('\u{1}', " ");
+        crate::post_string(hwnd, crate::WM_VZ_EXT_INSTALL, format!("{id}\u{1}{name}"));
+        Ok(())
+    }));
+    let mut tok = 0i64;
+    let _ = unsafe { webview.add_WebMessageReceived(&mh, &mut tok) };
+    std::mem::forget(mh);
+}
+
 #[cfg(test)]
 mod nav_tests {
     use super::*;
@@ -1485,6 +1602,12 @@ mod nav_tests {
     fn cancelamento_e_login_nao_viram_erro() {
         assert_eq!(nav_failure(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED), NavFailure::Ignore);
         assert_eq!(nav_failure(COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED), NavFailure::Ignore);
+    }
+    #[test]
+    fn componentes_microsoft_nao_sao_extensao_do_usuario() {
+        assert!(is_builtin_extension("Microsoft Clipboard Extension"));
+        assert!(is_builtin_extension("Microsoft Edge PDF Viewer"));
+        assert!(!is_builtin_extension("Mister Download Manager"));
     }
     #[test]
     fn falha_passageira_tenta_de_novo() {

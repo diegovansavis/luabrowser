@@ -9,6 +9,7 @@ mod log;
 mod adblock;
 mod favicon;
 mod sha256;
+mod webstore;
 
 use tab::Browser;
 use webview2_com::ClearBrowsingDataCompletedHandler;
@@ -58,6 +59,8 @@ pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
 pub const WM_VZ_FAVCTX: u32 = WM_APP + 14;
 pub const WM_VZ_FULLSCREEN: u32 = WM_APP + 15;
 pub const WM_VZ_RETRY_NAV: u32 = WM_APP + 16;
+pub const WM_VZ_EXT_INSTALL: u32 = WM_APP + 17;
+pub const WM_VZ_EXT_READY: u32 = WM_APP + 18;
 
 const TAB_H: i32 = 46;
 const TOOL_H: i32 = 58;
@@ -193,7 +196,7 @@ pub fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Envia uma string UTF-16 alocada para a janela principal via mensagem custom.
-fn post_string(hwnd: HWND, msg: u32, s: String) {
+pub(crate) fn post_string(hwnd: HWND, msg: u32, s: String) {
     let v: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
     let p = Box::into_raw(v.into_boxed_slice()) as *mut u16;
     unsafe {
@@ -1238,8 +1241,9 @@ pub fn refresh_chrome(b: &mut Browser) {
             // so nao sobrescreve enquanto a pessoa esta digitando de verdade.
             if !edit_dirty() {
                 let url = b.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-                let focused = GetFocus() == e;
-                let shown = if focused { url.clone() } else { display_url(&url) };
+                // Endereco COMPLETO sempre visivel, focado ou nao:
+                // clicar fora nao pode esconder o caminho da pagina.
+                let shown = if url.starts_with("data:") || url.starts_with("about:") { String::new() } else { url };
                 set_edit_text(e, &shown);
             }
         }
@@ -2174,12 +2178,14 @@ fn remove_favorite_at(b: &mut Browser, idx: usize) {
 
 fn edit_favorite_at(hwnd: HWND, b: &mut Browser, idx: usize) {
     let Some(f) = b.favs.get(idx).cloned() else { return };
-    unsafe {
-        let msg = wide(&format!("Mover '{}' para a pasta 'Importados do Chrome'?\n\nSim = pasta Importados do Chrome\nNao = sem pasta, direto na barra", f.title));
-        let r = MessageBoxW(Some(hwnd), PCWSTR(msg.as_ptr()), w!("Editar favorito"), MB_YESNO | MB_ICONQUESTION).0;
+    {
+        let (importados, _) = ask_dark_dialog(hwnd, "Editar favorito — Lua Browser",
+            &format!("Onde guardar '{}'?", f.title),
+            "Na pasta Importados do Chrome ou direto na barra de favoritos?",
+            "", false, "Direto na barra", "Pasta Importados", "!", false);
         let mut favs = b.favs.clone();
         if let Some(e) = favs.get_mut(idx) {
-            e.folder = if r == IDYES.0 as i32 { "Importados do Chrome".into() } else { String::new() };
+            e.folder = if importados { "Importados do Chrome".into() } else { String::new() };
         }
         store::save_favorites(&favs);
         b.favs = favs;
@@ -2201,11 +2207,9 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
         13 => open_list_window(hwnd, 3),
         14 => open_extensions_window(hwnd),
         36 => tab::print_active(b),
-        24 => unsafe {
-            let msg = format!("Lua Browser {}\n\nNavegador leve com bloqueio de anuncios.\nExtensoes: pasta descompactada com manifest.json (a Chrome Web Store nao instala direto neste motor e popup de extensao nao aparece).", env!("CARGO_PKG_VERSION"));
-            let wv = wide(&msg);
-            let _ = MessageBoxW(Some(hwnd), PCWSTR(wv.as_ptr()), w!("Ajuda e sobre — Lua Browser"), MB_ICONINFORMATION | MB_OK);
-        },
+        24 => show_dark_message(hwnd, "Ajuda e sobre — Lua Browser",
+            &format!("Lua Browser {}", env!("CARGO_PKG_VERSION")),
+            "Navegador leve com bloqueio de anúncios.\r\nExtensões instalam direto da Chrome Web Store pelo botão Adicionar ao Lua, ou de pasta descompactada. O popup da extensão não aparece neste motor.", true),
         37 => toggle_fullscreen(hwnd),
         38 => share_active(hwnd,b),
         39 => open_list_window(hwnd,4),
@@ -2225,10 +2229,11 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
         }
         22 => { clear_data(b, false); }
         23 => {
-            unsafe {
-                let _ = MessageBoxW(Some(hwnd), w!("Apagar histórico, downloads, cookies e cache de todas as abas?"), w!("Lua Browser"), MB_ICONWARNING | MB_YESNO);
-            }
-            clear_data(b, true);
+            let (apagar, _) = ask_dark_dialog(hwnd, "Apagar dados — Lua Browser",
+                "Apagar dados de navegação?",
+                "Histórico, downloads, cookies e cache de todas as abas serão apagados. Favoritos e senhas ficam.",
+                "", false, "Cancelar", "Apagar", "!", false);
+            if apagar { clear_data(b, true); }
         }
         30 => unsafe { let _ = DestroyWindow(hwnd); },
         c if (1000..7000).contains(&c) => {
@@ -2823,10 +2828,11 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         }
                     } else if kind == 1 {
                         // confirmacao antes de limpar historico
-                        let r = MessageBoxW(Some(hwnd),
-                            w!("Apagar TODO o histórico de navegação?"),
-                            w!("Limpar histórico"), MB_YESNO | MB_ICONWARNING).0;
-                        if r != IDYES.0 as i32 { return LRESULT(0); }
+                        let (apagar, _) = ask_dark_dialog(hwnd, "Limpar histórico — Lua Browser",
+                            "Apagar todo o histórico?",
+                            "O histórico de navegação será apagado. Favoritos e senhas ficam.",
+                            "", false, "Cancelar", "Apagar", "!", false);
+                        if !apagar { return LRESULT(0); }
                         store::clear_history();
                     } else {
                         let _ = std::process::Command::new("explorer").arg(store::downloads_dir()).spawn();
@@ -2859,10 +2865,11 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     refresh_list(hwnd);
                 }
                 15 => {
-                    let r = MessageBoxW(Some(hwnd),
-                        w!("Limpar a lista de downloads? Os arquivos baixados continuam no disco."),
-                        w!("Limpar lista"), MB_YESNO | MB_ICONQUESTION).0;
-                    if r == IDYES.0 as i32 {
+                    let (limpar, _) = ask_dark_dialog(hwnd, "Limpar lista — Lua Browser",
+                        "Limpar a lista de downloads?",
+                        "Só a lista some. Os arquivos baixados continuam no disco.",
+                        "", false, "Cancelar", "Limpar", "!", false);
+                    if limpar {
                         store::clear_downloads();
                         refresh_list(hwnd);
                     }
@@ -3044,7 +3051,7 @@ fn share_active(hwnd:HWND,b:&mut Browser){let url=b.active_tab().map(|t|t.url.cl
  use windows::Win32::System::DataExchange::{OpenClipboard,CloseClipboard,EmptyClipboard,SetClipboardData};
  use windows::Win32::System::Memory::{GlobalAlloc,GlobalLock,GlobalUnlock,GMEM_MOVEABLE};
  if OpenClipboard(Some(hwnd)).is_ok(){let _=EmptyClipboard();let wv=wide(&url);if let Ok(h)=GlobalAlloc(GMEM_MOVEABLE,wv.len()*2){let ptr=GlobalLock(h) as *mut u16;std::ptr::copy_nonoverlapping(wv.as_ptr(),ptr,wv.len());let _=GlobalUnlock(h);let _=SetClipboardData(13,Some(HANDLE(h.0)));}let _=CloseClipboard();}
- let msg=wide("Link copiado. Cole onde quiser compartilhar.");let _=MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),w!("Compartilhar"),MB_ICONINFORMATION|MB_OK);}}
+ show_dark_message(hwnd,"Compartilhar — Lua Browser","Link copiado","Cole onde quiser compartilhar.",true);}}
 
 fn copy_import_log(hwnd:HWND){unsafe{
     let text=store::import_diagnostics();
@@ -3098,8 +3105,8 @@ fn edit_favorite_ui(hwnd:HWND){unsafe{
  let Some(aux)=list_aux(hwnd)else{return};let target=(&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
  let mut favs=store::load_favorites();let Some(f)=favs.iter_mut().find(|f|f.url==target)else{return};
  // edicao simples e segura: alterna pasta Favoritos/Importados do Chrome e acrescenta marcador editavel pelo gerenciador via prompt do Windows nao existe; usa caixas Sim/Nao claras
- let r=MessageBoxW(Some(hwnd),w!("Mover este favorito para a pasta 'Importados do Chrome'?\n\nSim = pasta Importados do Chrome\nNao = sem pasta, direto na barra"),w!("Editar favorito"),MB_YESNO|MB_ICONQUESTION).0;
- f.folder=if r==IDYES.0 as i32{"Importados do Chrome".into()}else{String::new()};
+ let (importados,_)=ask_dark_dialog(hwnd,"Editar favorito — Lua Browser","Onde guardar este favorito?","Na pasta Importados do Chrome ou direto na barra de favoritos?","",false,"Direto na barra","Pasta Importados","!",false);
+ f.folder=if importados{"Importados do Chrome".into()}else{String::new()};
  store::save_favorites(&favs);
  let owner=owner_window(hwnd);if let Some(b)=browser_ptr(owner){(*b).favs=favs;refresh_chrome(&mut *b);}
 }}
@@ -3180,8 +3187,8 @@ unsafe extern "system" fn account_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->L
     75=>{let _=account_call("POST","/api/logout",Some(serde_json::json!({})),true);store::clear_account();Ok("Você saiu da conta neste PC. Favoritos locais continuam aqui.".into())}
     _=>return LRESULT(0)
    };
-   match result{Ok(m)=>{let wv=wide(&m);let _=MessageBoxW(Some(hwnd),PCWSTR(wv.as_ptr()),w!("Conta Lua Browser"),MB_ICONINFORMATION|MB_OK);if id==71||id==72{let r=MessageBoxW(Some(hwnd),w!("Quer deixar o Lua Browser como navegador padrão?\n\nAbre a tela oficial do Windows para você confirmar."),w!("Navegador padrão"),MB_YESNO|MB_ICONQUESTION).0;if r==IDYES.0 as i32{open_default_browser_settings();}}}
-    Err(e)=>{let wv=wide(&e);let _=MessageBoxW(Some(hwnd),PCWSTR(wv.as_ptr()),w!("Conta Lua Browser"),MB_ICONERROR|MB_OK);}}
+   match result{Ok(m)=>{show_dark_message(hwnd,"Conta Lua Browser","Conta Lua",&m,true);if id==71||id==72{let (padrao,_)=ask_dark_dialog(hwnd,"Navegador padrão — Lua Browser","Deixar o Lua como navegador padrão?","Abre a tela oficial do Windows para você confirmar. Nada muda sem o seu sim lá.","",false,"Agora não","Abrir tela do Windows","!",false);if padrao{open_default_browser_settings();}}}
+    Err(e)=>show_dark_message(hwnd,"Conta Lua Browser","Não deu certo",&e,false)}
    LRESULT(0)}
   WM_DRAWITEM=>{let di=&*(lp.0 as *const DRAWITEMSTRUCT);draw_pill_button(di,di.CtlID==70u32||di.CtlID==74u32);LRESULT(1)}
   WM_ERASEBKGND=>themed_erase(hwnd,wp),
@@ -3410,10 +3417,11 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 ID_CLEAR => {
                     // confirmacao antes de apagar tudo
-                    let r = MessageBoxW(Some(hwnd),
-                        w!("Apagar TODO o histórico, favoritos, downloads e dados de navegação?"),
-                        w!("Apagar dados"), MB_YESNO | MB_ICONWARNING).0;
-                    if r == IDYES.0 as i32 {
+                    let (apagar, _) = ask_dark_dialog(hwnd, "Apagar dados — Lua Browser",
+                        "Apagar tudo mesmo?",
+                        "Histórico, favoritos, downloads e dados de navegação serão apagados.",
+                        "", false, "Cancelar", "Apagar tudo", "!", false);
+                    if apagar {
                         let owner = owner_window(hwnd);
                         if let Some(b) = browser_ptr(owner) {
                             clear_data(&mut *b, true);
@@ -3462,7 +3470,7 @@ fn refresh_extensions(hwnd: HWND) {
         let mut ids = Vec::new();
         let mut enabled = Vec::new();
         if exts.is_empty() {
-            let wv = wide("Nenhuma extensao instalada ainda.");
+            let wv = wide("Nenhuma extensão instalada.");
             let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
         }
         for e in &exts {
@@ -3533,18 +3541,19 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         WM_CREATE => {
             let aux = Box::into_raw(Box::new(ExtAux { ids: Vec::new(), enabled: Vec::new() }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
-            mk_title(hwnd, "Extensões", "Pasta descompactada com manifest.json. Só instale de fonte confiável.");
-            mk_static(hwnd, "A Chrome Web Store não instala direto neste motor e o popup da extensão não aparece — limite do WebView2. Extensão pode ler as páginas que você abre.", rr(24, 76, 632, 36));
+            mk_title(hwnd, "Extensões", "Nenhuma vem instalada. Você escolhe o que adicionar.");
+            mk_static(hwnd, "Na Chrome Web Store, toque em Adicionar ao Lua e confira as permissões aqui. O popup da extensão não aparece neste motor.", rr(24, 76, 632, 36));
             let lb = match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("LISTBOX"), PCWSTR::null(),
                 WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32 | LBS_OWNERDRAWFIXED as u32 | LBS_HASSTRINGS as u32),
                 24, 122, 632, 320, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
             let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(52)));
-            mk_button(hwnd, "Instalar de pasta…", 40, rr(24, 458, 152, 48));
-            mk_button(hwnd, "Ativar/Desativar", 41, rr(188, 458, 152, 48));
-            mk_button(hwnd, "Remover", 42, rr(352, 458, 152, 48));
-            mk_button(hwnd, "Fechar", 43, rr(516, 458, 140, 48));
+            mk_button(hwnd, "Chrome Web Store", 44, rr(24, 458, 142, 48));
+            mk_button(hwnd, "Instalar de pasta…", 40, rr(176, 458, 142, 48));
+            mk_button(hwnd, "Ativar/Desligar", 41, rr(328, 458, 142, 48));
+            mk_button(hwnd, "Remover", 42, rr(480, 458, 84, 48));
+            mk_button(hwnd, "Fechar", 43, rr(574, 458, 82, 48));
             refresh_extensions(hwnd);
             LRESULT(0)
         }
@@ -3552,26 +3561,29 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let id = (wp.0 & 0xFFFF) as i32;
             let owner = owner_window(hwnd);
             match id {
+                44 => {
+                    let owner2 = owner_window(hwnd);
+                    if let Some(b) = browser_ptr(owner2) {
+                        (*b).open_tab("https://chromewebstore.google.com/", false);
+                    }
+                    let _ = DestroyWindow(hwnd);
+                }
                 40 => {
                     if let Some(folder) = pick_folder(hwnd) {
-                        // mostra permissoes declaradas antes de instalar
-                        let manifest = std::fs::read_to_string(folder.join("manifest.json")).unwrap_or_default();
-                        let perms = manifest_permissions(&manifest);
-                        let ask = format!("Instalar a extensao desta pasta?\n\n{}\n\nPermissoes declaradas: {}\n\nExtensao pode ler/alterar paginas. So continue se confiar na fonte.",
-                            folder.display(), if perms.is_empty() { "nenhuma declarada".to_string() } else { perms });
-                        let wv = wide(&ask);
-                        let r = MessageBoxW(Some(hwnd), PCWSTR(wv.as_ptr()), w!("Instalar extensão"), MB_YESNO | MB_ICONWARNING).0;
-                        if r == IDYES.0 as i32 {
+                        let perms = webstore::manifest_permissions(&folder);
+                        let name = webstore::manifest_name(&folder);
+                        let body = format!("Permissões declaradas: {}.\r\nExtensão pode ler e alterar páginas. Só continue se confiar na fonte.",
+                            if perms.is_empty() { "nenhuma declarada".to_string() } else { perms.join(", ") });
+                        let (instalar, _) = ask_dark_dialog(hwnd, "Instalar extensão — Lua Browser",
+                            &format!("Instalar {name}?"), &body,
+                            "", false, "Cancelar", "Instalar", "!", false);
+                        if instalar {
                             if let Some(b) = browser_ptr(owner) {
                                 match tab::add_extension(&*b, &folder) {
-                                    Ok(name) => {
-                                        let m = wide(&format!("Extensao instalada e ativada: {name}\nRecarregue a pagina para ela agir."));
-                                        let _ = MessageBoxW(Some(hwnd), PCWSTR(m.as_ptr()), w!("Extensões"), MB_ICONINFORMATION | MB_OK);
-                                    }
-                                    Err(e) => {
-                                        let m = wide(&e);
-                                        let _ = MessageBoxW(Some(hwnd), PCWSTR(m.as_ptr()), w!("Extensões"), MB_ICONERROR | MB_OK);
-                                    }
+                                    Ok(name) => show_dark_message(hwnd, "Extensões — Lua Browser",
+                                        "Extensão instalada", &format!("{name} está ativa. Recarregue a página para ela agir."), true),
+                                    Err(e) => show_dark_message(hwnd, "Extensões — Lua Browser",
+                                        "Não consegui instalar", &e, false),
                                 }
                             }
                             refresh_extensions(hwnd);
@@ -3580,25 +3592,42 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 41 | 42 => {
                     let sel = SendMessageW(GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default(), LB_GETCURSEL, None, None).0 as i32;
-                    if sel >= 0 {
-                        if let Some(aux) = ext_aux(hwnd) {
+                    let chosen = if sel >= 0 {
+                        ext_aux(hwnd).and_then(|aux| {
                             let eid = (&(*aux).ids).get(sel as usize).cloned().unwrap_or_default();
                             let en = (&(*aux).enabled).get(sel as usize).copied().unwrap_or(false);
-                            if !eid.is_empty() {
-                                if let Some(b) = browser_ptr(owner) {
-                                    if id == 41 {
-                                        tab::set_extension_enabled(&*b, &eid, !en);
-                                    } else {
-                                        let r = MessageBoxW(Some(hwnd), w!("Remover esta extensao?"), w!("Extensões"), MB_YESNO | MB_ICONWARNING).0;
-                                        if r == IDYES.0 as i32 {
-                                            tab::remove_extension(&*b, &eid);
+                            if eid.is_empty() { None } else { Some((eid, en)) }
+                        })
+                    } else { None };
+                    match chosen {
+                        None => show_dark_message(hwnd, "Extensões — Lua Browser",
+                            "Escolha uma extensão", "Toque numa extensão da lista primeiro.", false),
+                        Some((eid, en)) => {
+                            if let Some(b) = browser_ptr(owner) {
+                                if id == 41 {
+                                    match tab::set_extension_enabled(&*b, &eid, !en) {
+                                        Ok(()) => {}
+                                        Err(e) => show_dark_message(hwnd, "Extensões — Lua Browser",
+                                            "Não consegui mudar", &e, false),
+                                    }
+                                } else {
+                                    let (remover, _) = ask_dark_dialog(hwnd, "Remover extensão — Lua Browser",
+                                        "Remover esta extensão?",
+                                        "Ela sai do Lua Browser e para de agir nas páginas.",
+                                        "", false, "Cancelar", "Remover", "!", false);
+                                    if remover {
+                                        match tab::remove_extension(&*b, &eid) {
+                                            Ok(()) => show_dark_message(hwnd, "Extensões — Lua Browser",
+                                                "Extensão removida", "Ela não está mais instalada no Lua Browser.", true),
+                                            Err(e) => show_dark_message(hwnd, "Extensões — Lua Browser",
+                                                "Não consegui remover", &e, false),
                                         }
                                     }
                                 }
                             }
+                            refresh_extensions(hwnd);
                         }
                     }
-                    refresh_extensions(hwnd);
                 }
                 43 => { let _ = DestroyWindow(hwnd); }
                 _ => {}
@@ -3606,7 +3635,7 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             LRESULT(0)
         }
         WM_MEASUREITEM => { let mi = lp.0 as *mut MEASUREITEMSTRUCT; if (*mi).CtlID == ID_LIST as u32 { (*mi).itemHeight = 52; } LRESULT(0) }
-        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); if di.CtlType == ODT_LISTBOX { draw_list_item(di); } else { draw_pill_button(di, di.CtlID == 40u32); } LRESULT(1) }
+        WM_DRAWITEM => { let di = &*(lp.0 as *const DRAWITEMSTRUCT); if di.CtlType == ODT_LISTBOX { draw_list_item(di); } else { draw_pill_button(di, di.CtlID == 44u32); } LRESULT(1) }
         WM_ERASEBKGND => themed_erase(hwnd, wp),
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             themed_child(msg, wp, true).unwrap_or(LRESULT(0))
@@ -3619,23 +3648,6 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
-}
-
-/// Permissoes declaradas no manifest.json, texto curto para confirmacao.
-fn manifest_permissions(manifest: &str) -> String {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(manifest) else { return String::new() };
-    let mut out: Vec<String> = Vec::new();
-    for key in ["permissions", "host_permissions"] {
-        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
-            for item in arr {
-                if let Some(t) = item.as_str() {
-                    out.push(t.to_string());
-                }
-            }
-        }
-    }
-    out.truncate(12);
-    out.join(", ")
 }
 
 // ---------------------------------------------------------------- navegador padrao
@@ -4338,6 +4350,7 @@ struct PermissionDlgModel {
     owner: isize,
     result: Option<(bool, bool)>, // (permitir, lembrar)
     seal: &'static str,
+    body_h: i32,
 }
 
 fn draw_permission_button(di: &DRAWITEMSTRUCT, primary: bool) {
@@ -4443,7 +4456,8 @@ unsafe extern "system" fn permission_dlg_proc(
             let seal_text = if p != 0 { (*(p as *mut PermissionDlgModel)).seal } else { "!" };
             txt(hdc, seal_text, rr(26, 28, 52, 52), rgb(0x1B, 0x21, 0x30), 30, true, true);
             // cartão do corpo
-            let card = rr(28, 104, rc.right - 56, 86);
+            let body_h = if p != 0 { (*(p as *mut PermissionDlgModel)).body_h } else { 52 };
+            let card = rr(28, 104, rc.right - 56, body_h + 34);
             let fill = CreateSolidBrush(pal.menu_bg);
             let pen = pen_c(pal.menu_line, 1);
             round_stroke(hdc, card, 18, fill, pen);
@@ -4548,20 +4562,27 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
             });
         });
 
-        // área útil 540x330: botões terminam em 298, com 32 de respiro
-        // embaixo. O tamanho externo soma título e bordas — sem isso a
-        // moldura comia a altura e os botões ficavam cortados.
+        // Altura conforme o texto: aviso comprido (permissões de
+        // extensão) não pode ficar cortado nem espremido. O tamanho
+        // externo soma título e bordas reais.
+        let body_lines: i32 = body.split("\r\n").map(|line| {
+            ((line.chars().count() as i32 + 61) / 62).max(1)
+        }).sum();
+        let body_h = (body_lines * 19).clamp(52, 171);
+        let checkbox_h = if checkbox_label.is_empty() { 0 } else { 44 };
+        let client_h = 104 + body_h + 34 + 18 + checkbox_h + 50 + 32;
         let (dw, dh) = outer_size(
             WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0),
             WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
             540,
-            330,
+            client_h,
         );
         let (x, y) = centered_rect(owner, dw, dh);
         let model = Box::into_raw(Box::new(PermissionDlgModel {
             owner: owner.0 as isize,
             result: None,
             seal,
+            body_h,
         }));
         let title = wide(window_title);
         let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -4587,7 +4608,7 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
         };
 
         mk_update_static(dlg, heading, ID_PERM_TITLE, rr(96, 34, 416, 44), 19, true);
-        mk_update_static(dlg, body, ID_PERM_BODY, rr(48, 122, 444, 52), 13, false);
+        mk_update_static(dlg, body, ID_PERM_BODY, rr(48, 122, 444, body_h), 13, false);
         // lembrar marcado, igual ao comportamento de sempre
         if !checkbox_label.is_empty() {
         let wv = wide(checkbox_label);
@@ -4597,7 +4618,7 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
             PCWSTR(wv.as_ptr()),
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32),
             32,
-            204,
+            104 + body_h + 34 + 14,
             300,
             28,
             Some(dlg),
@@ -4626,7 +4647,7 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
                 PCWSTR(wv.as_ptr()),
                 WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW as u32),
                 bx,
-                248,
+                client_h - 82,
                 226,
                 50,
                 Some(dlg),
@@ -5088,6 +5109,85 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             LRESULT(0)
         }
+
+        WM_VZ_EXT_INSTALL => {
+            // Clique em "Adicionar ao Lua" na Chrome Web Store: baixa o
+            // pacote oficial fora da janela e volta em WM_VZ_EXT_READY.
+            let s = take_posted_string(lp);
+            let mut it = s.splitn(2, '\u{1}');
+            let id = it.next().unwrap_or("").to_string();
+            let name = it.next().unwrap_or("Extensão").to_string();
+            if webstore::valid_id(&id) {
+                let already = browser_ptr(hwnd)
+                    .map(|b| tab::list_extensions(&*b).iter().any(|e| e.id == id))
+                    .unwrap_or(false);
+                if already {
+                    show_dark_message(hwnd, "Extensões — Lua Browser", "Já está instalada",
+                        &format!("{name} já está instalada no Lua Browser."), true);
+                } else {
+                    let hwnd_raw = hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        let payload = match webstore::download_and_stage(&id) {
+                            Ok(staging) => format!("ok\u{1}{id}\u{1}{name}\u{1}{}", staging.to_string_lossy()),
+                            Err(e) => format!("err\u{1}{id}\u{1}{name}\u{1}{e}"),
+                        };
+                        post_string(HWND(hwnd_raw as *mut core::ffi::c_void), WM_VZ_EXT_READY, payload);
+                    });
+                }
+            }
+            LRESULT(0)
+        }
+        WM_VZ_EXT_READY => {
+            let s = take_posted_string(lp);
+            let parts: Vec<&str> = s.splitn(4, '\u{1}').collect();
+            if parts.len() == 4 {
+                let (status, id, name, extra) = (parts[0], parts[1], parts[2], parts[3]);
+                if status == "err" {
+                    show_dark_message(hwnd, "Extensões — Lua Browser",
+                        "Não consegui baixar", extra, false);
+                } else if webstore::valid_id(id) {
+                    let staging = std::path::PathBuf::from(extra);
+                    let real_name = webstore::manifest_name(&staging);
+                    let shown_name = if real_name == "Extensão" { name.to_string() } else { real_name };
+                    let perms = webstore::manifest_permissions(&staging);
+                    let body = format!("Permissões declaradas: {}.\r\nExtensão pode ler e alterar páginas. Só instale se confiar nela.",
+                        if perms.is_empty() { "nenhuma declarada".to_string() } else { perms.join(", ") });
+                    let (instalar, _) = ask_dark_dialog(hwnd, "Instalar extensão — Lua Browser",
+                        &format!("Adicionar {shown_name} ao Lua?"), &body,
+                        "", false, "Cancelar", "Adicionar", "!", false);
+                    if !instalar {
+                        let _ = std::fs::remove_dir_all(&staging);
+                    } else {
+                        let dest = webstore::store_dir(id);
+                        if let Some(parent) = dest.parent() { let _ = std::fs::create_dir_all(parent); }
+                        let _ = std::fs::remove_dir_all(&dest);
+                        match std::fs::rename(&staging, &dest) {
+                            Err(e) => {
+                                let _ = std::fs::remove_dir_all(&staging);
+                                show_dark_message(hwnd, "Extensões — Lua Browser", "Não consegui instalar",
+                                    &format!("Não consegui guardar a extensão: {e}"), false);
+                            }
+                            Ok(()) => {
+                                let result = browser_ptr(hwnd)
+                                    .map(|b| tab::add_extension(&*b, &dest))
+                                    .unwrap_or_else(|| Err("Navegador não está pronto.".into()));
+                                match result {
+                                    Ok(installed) => show_dark_message(hwnd, "Extensões — Lua Browser",
+                                        "Extensão instalada",
+                                        &format!("{installed} está ativa no Lua Browser. Recarregue a página para ela agir. O popup dela não aparece neste motor."), true),
+                                    Err(e) => {
+                                        let _ = std::fs::remove_dir_all(&dest);
+                                        show_dark_message(hwnd, "Extensões — Lua Browser",
+                                            "Não consegui instalar", &e, false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_VZ_OPEN_TAB => {
             let s = take_posted_string(lp);
             let mut it = s.splitn(2, '\u{1}');
@@ -5477,7 +5577,7 @@ fn main() {
             Ok(b) => b,
             Err(e) => {
                 log_error(&format!("Browser::new: {e}"));
-                let _ = MessageBoxW(Some(hwnd), PCWSTR(wide(&format!("Falha ao iniciar o navegador:\n{e}")).as_ptr()), w!("Lua Browser"), MB_ICONERROR);
+                show_dark_message(hwnd, "Lua Browser", "Não consegui abrir", &format!("Falha ao iniciar o navegador: {e}"), false);
                 return;
             }
         };
