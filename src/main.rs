@@ -5265,13 +5265,13 @@ fn write_shortcut(path: &std::path::Path, target: &std::path::Path, description:
             let Ok(store) = link.cast::<IPropertyStore>() else { return false };
             let mut id_w = wide(app_id);
             let mut pv = PROPVARIANT::default();
-            pv.Anonymous.Anonymous.vt = VT_LPWSTR;
-            pv.Anonymous.Anonymous.Anonymous.pwszVal = windows::core::PWSTR(id_w.as_mut_ptr());
+            (*pv.Anonymous.Anonymous).vt = VT_LPWSTR;
+            (*pv.Anonymous.Anonymous).Anonymous.pwszVal = windows::core::PWSTR(id_w.as_mut_ptr());
             let set = store.SetValue(&PKEY_AppUserModel_ID, &pv);
             let commit = if set.is_ok() { store.Commit() } else { set };
             // pwszVal aponta para id_w (nosso buffer): nao limpar com
             // PropVariantClear, que tentaria liberar memoria alheia.
-            pv.Anonymous.Anonymous.Anonymous.pwszVal = windows::core::PWSTR::null();
+            (*pv.Anonymous.Anonymous).Anonymous.pwszVal = windows::core::PWSTR::null();
             let _ = PropVariantClear(&mut pv);
             if commit.is_err() {
                 return false;
@@ -5311,7 +5311,7 @@ fn repair_shortcuts_pointing_to(dir: &std::path::Path, exe: &std::path::Path) {
             let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { continue };
             let Ok(file) = link.cast::<IPersistFile>() else { continue };
             let path_w = wide(&path.to_string_lossy());
-            if file.Load(PCWSTR(path_w.as_ptr()), 0).is_err() { continue; }
+            if file.Load(PCWSTR(path_w.as_ptr()), windows::Win32::System::Com::STGM(0)).is_err() { continue; }
             let mut buf = [0u16; 1024];
             if link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_err() { continue; }
             let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
