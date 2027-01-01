@@ -1,4 +1,6 @@
-1. Páginas que falham por um instante, como o YouTube às vezes, tentam carregar de novo sozinhas antes de mostrar erro.
-2. Cancelar uma página abrindo outra, ou site aguardando login, não vira mais a tela “Esta página não abriu”.
-3. A tela de erro só aparece depois das novas tentativas ou em erro de verdade, mantendo login, favoritos e histórico preservados.
-4. Vídeo com VSync sincronizado na taxa da tela, sem rasgar a imagem em linhas e sem desligar a aceleração da placa de vídeo.
+1. Lua mais leve em tudo, sem perder qualidade: aba de fundo entra em memória baixa e devolve o que não está usando, sem fechar a página nem perder login.
+2. Ao abrir com as abas da última vez, só a aba ativa carrega; as outras acordam quando você clicar nelas.
+3. Minimizado, o Lua inteiro entra em modo econômico; voltou para a janela, a aba ativa volta ao normal sozinha.
+4. Cache com limite de tamanho para não crescer sem fim no computador, e serviços que o Lua não usa desligados.
+5. Vídeo continua com VSync sincronizado na tela, sem rasgar em linhas e com a placa de vídeo acelerando.
+6. Programa menor e abrindo mais rápido, mantendo favoritos, senhas, extensões e configurações.

@@ -4679,12 +4679,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_SIZE => {
             if let Some(b) = browser_ptr(hwnd) {
-                let _ = InvalidateRect(Some(hwnd), None, false);
-                layout_controls(hwnd);
-                let r = (*b).content_rect();
-                for t in &(*b).tabs {
-                    if let Some(c) = &t.controller {
-                        let _ = c.SetBounds(r);
+                // minimizado: todas as abas em memoria baixa e sem
+                // redesenhar; voltou, aba ativa normal e fundo baixo
+                let minimized = wp.0 == SIZE_MINIMIZED as usize;
+                (*b).apply_memory_levels(minimized);
+                if !minimized {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    layout_controls(hwnd);
+                    let r = (*b).content_rect();
+                    for t in &(*b).tabs {
+                        if let Some(c) = &t.controller {
+                            let _ = c.SetBounds(r);
+                        }
                     }
                 }
             }
@@ -5551,8 +5557,10 @@ fn main() {
                 (*bptr).open_tab(store::GOOGLE_HOME, false);
             }
             store::StartupAction::RestoreSession => {
+                // so a aba ativa carrega ao abrir; as outras nascem
+                // dormindo e acordam no clique (memoria/CPU na abertura)
                 for t in sess.tabs.iter().take(12) {
-                    (*bptr).open_tab(&t.url, false);
+                    (*bptr).open_tab_lazy(&t.url, &t.title);
                 }
                 let active = sess.active.min((*bptr).tabs.len().saturating_sub(1));
                 (*bptr).activate(active);

@@ -107,6 +107,20 @@ fn pwstr_of(s: &str) -> PWSTR {
     PWSTR(p)
 }
 
+/// Argumentos do motor Chromium, otimizados sem perder qualidade:
+/// - GPU ligada com VSync do compositor na taxa da tela: sem
+///   --disable-gpu-vsync/--disable-frame-rate-limit e sem overlays de
+///   hardware/zero-copy, caminho que rasgava o video (tearing).
+/// - Cache de disco e de midia com teto: nao crescem sem limite no
+///   PC, qualidade do video intacta.
+/// - Servicos que o Lua nao usa desligados (traducao automatica,
+///   dicas de otimizacao, roteador de midia/Cast): menos processo,
+///   menos rede e menos memoria parados.
+/// - Aba de fundo com timers bem estrangulados e processo em modo
+///   economico do Windows (EcoQoS): CPU quase zero fora da aba ativa,
+///   sem parar audio/video nem quebrar login/sessao.
+const BROWSER_ARGS: &str = "--disable-features=msSmartScreenProtection,Translate,OptimizationHints,MediaRouter --enable-features=IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess --enable-gpu-rasterization --use-angle=d3d11 --disk-cache-size=268435456 --media-cache-size=134217728";
+
 fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Environment, String> {
     let mut opts = CoreWebView2EnvironmentOptions::default();
     unsafe {
@@ -115,11 +129,7 @@ fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Enviro
         // A Chrome Web Store nao instala direto no WebView2 e popup de
         // extensao nao tem onde aparecer: limite real do motor.
         opts.set_are_browser_extensions_enabled(true);
-        // GPU ligada com VSync do compositor na taxa da tela: sem
-        // --disable-gpu-vsync/--disable-frame-rate-limit e sem overlays
-        // de hardware/zero-copy, caminho que rasgava a imagem do video
-        // (tearing) em alguns drivers. Rasterizacao continua na placa.
-        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection --enable-gpu-rasterization --use-angle=d3d11".into());
+        opts.set_additional_browser_arguments(BROWSER_ARGS.into());
         let lang=store::load_settings().language; if !lang.is_empty(){opts.set_language(lang);}
     }
     let opts_com: ICoreWebView2EnvironmentOptions = opts.into();
@@ -177,6 +187,24 @@ impl Browser {
         })
     }
 
+    /// Aba ativa em memoria normal; aba de fundo em memoria baixa
+    /// (API oficial do WebView2: o motor devolve cache e buffers da
+    /// aba escondida sem fechar a pagina, sem perder login, rolagem
+    /// nem formulario). Minimizado, todas em baixa.
+    pub fn apply_memory_levels(&self, minimized: bool) {
+        for (i, t) in self.tabs.iter().enumerate() {
+            let Some(w) = &t.webview else { continue };
+            if let Ok(w19) = w.cast::<ICoreWebView2_19>() {
+                let level = if !minimized && i == self.active {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                };
+                let _ = unsafe { w19.SetMemoryUsageTargetLevel(level) };
+            }
+        }
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
     }
@@ -216,7 +244,27 @@ impl Browser {
                 let _ = unsafe { c.SetIsVisible(i == self.active) };
             }
         }
+        self.apply_memory_levels(false);
         crate::refresh_chrome(self);
+    }
+
+    /// Aba restaurada da sessao anterior sem carregar: nasce so com
+    /// titulo e endereco, sem processo nem rede. O motor dela so
+    /// acorda quando a pessoa clicar na aba (activate). Abrir o Lua
+    /// com 12 abas salvas deixa de carregar 12 paginas de uma vez.
+    pub fn open_tab_lazy(&mut self, url: &str, title: &str) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut tab = Tab::new(id, false);
+        if !url.is_empty() {
+            tab.url = normalize_url(url);
+        }
+        if !title.is_empty() {
+            tab.title = title.to_string();
+        } else if !tab.url.is_empty() {
+            tab.title = tab.url.clone();
+        }
+        self.tabs.push(tab);
     }
 
     fn spawn_controller(&mut self, id: usize) {
@@ -429,11 +477,17 @@ impl Browser {
             return;
         }
         self.active = idx;
+        // aba restaurada sem carregar acorda agora, no clique
+        if self.tabs[idx].controller.is_none() {
+            let id = self.tabs[idx].id;
+            self.spawn_controller(id);
+        }
         for (i, t) in self.tabs.iter().enumerate() {
             if let Some(c) = &t.controller {
                 let _ = unsafe { c.SetIsVisible(i == idx) };
             }
         }
+        self.apply_memory_levels(false);
         if let Some(t) = self.active_tab() {
             if let Some(c) = &t.controller {
                 let r = self.content_rect();
@@ -1443,5 +1497,34 @@ mod nav_tests {
     #[test]
     fn certificado_e_erro_real() {
         assert_eq!(nav_failure(COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED), NavFailure::ShowError);
+    }
+}
+
+#[cfg(test)]
+mod opt_tests {
+    use super::BROWSER_ARGS;
+
+    #[test]
+    fn vsync_e_gpu_continuam_ligados() {
+        for proibido in [
+            "--disable-gpu-vsync",
+            "--disable-frame-rate-limit",
+            "--disable-gpu",
+            "--enable-zero-copy",
+            "--enable-hardware-overlays",
+        ] {
+            assert!(!BROWSER_ARGS.contains(proibido), "{proibido}");
+        }
+        assert!(BROWSER_ARGS.contains("--enable-gpu-rasterization"));
+    }
+
+    #[test]
+    fn cache_com_teto_e_fundo_economico() {
+        assert!(BROWSER_ARGS.contains("--disk-cache-size=268435456"));
+        assert!(BROWSER_ARGS.contains("--media-cache-size=134217728"));
+        assert!(BROWSER_ARGS.contains("IntensiveWakeUpThrottling"));
+        assert!(BROWSER_ARGS.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(!BROWSER_ARGS.contains("--disable-background-timer-throttling"));
+        assert!(!BROWSER_ARGS.contains("--disable-background-networking"));
     }
 }
