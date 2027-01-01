@@ -2806,7 +2806,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 4 => ("Senhas salvas", "Guardadas só neste PC, protegidas pelo Windows."),
                 5 => ("Permissões dos sites", "Microfone, câmera, localização e notificações por site."),
                 6 => ("Importar de outro navegador", "Login no Google não sincroniza o navegador. Senhas não são importadas."),
-                _ => ("Downloads", "Arquivos baixados pelo Lua Browser."),
+                _ => ("Downloads", "Arquivos baixados direto na pasta Downloads do Windows."),
             };
             mk_title(hwnd, head, sub);
             let (lb_y, lb_h) = if kind == 6 { (88, 204) } else if kind != 2 { (136, 292) } else { (88, 340) };
@@ -2861,6 +2861,8 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 mk_button(hwnd, "Pausar/Continuar", 13, rr(24, 506, 204, 46));
                 mk_button(hwnd, "Cancelar", 14, rr(238, 506, 204, 46));
                 mk_button(hwnd, "Limpar lista", 15, rr(452, 506, 204, 46));
+                // progresso ao vivo na lista aberta
+                let _ = SetTimer(Some(hwnd), 77, 500, None);
             }
             LRESULT(0)
         }
@@ -2940,15 +2942,21 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                             let targets = &(*aux).targets;
                             let target = targets.get(sel as usize).cloned().unwrap_or_default();
                             if let Some(op) = crate::tab::dl_op(&target) {
+                                let cur = store::dl_get(&target).unwrap_or_default();
+                                let mut next = cur.state;
                                 unsafe {
                                     if id == 14 {
                                         let _ = op.Cancel();
-                                    } else {
-                                        let st = store::dl_get(&target).map(|s| s.state).unwrap_or(0);
-                                        if st == 0 { let _ = op.Pause(); } else { let _ = op.Resume(); }
+                                        next = 3;
+                                    } else if cur.state == 0 {
+                                        let _ = op.Pause();
+                                        next = 1;
+                                    } else if cur.state == 1 {
+                                        let _ = op.Resume();
+                                        next = 0;
                                     }
                                 }
-                                store::dl_set(&target, 0, 0, if id == 14 { 3 } else { 1 });
+                                store::dl_set(&target, cur.received, cur.total, next);
                             }
                         }
                     }
@@ -2966,6 +2974,16 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 12 => { let _ = DestroyWindow(hwnd); }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wp.0 == 77 {
+                if let Some(aux) = list_aux(hwnd) {
+                    if (*aux).kind == 2 {
+                        refresh_list(hwnd);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -3011,6 +3029,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             themed_child(msg, wp, true).unwrap_or(LRESULT(0))
         }
         WM_DESTROY => {
+            let _ = KillTimer(Some(hwnd), 77);
             if let Some(aux) = list_aux(hwnd) {
                 drop(Box::from_raw(aux));
             }
@@ -3034,11 +3053,19 @@ fn refresh_list(hwnd: HWND) {
             }
         } else { String::new() };
         let lb = GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default();
+        let sel = SendMessageW(lb, LB_GETCURSEL, None, None).0 as i32;
+        let top = SendMessageW(lb, LB_GETTOPINDEX, None, None).0 as i32;
         let _ = SendMessageW(lb, LB_RESETCONTENT, Some(WPARAM(0)), None);
         let items = list_items(kind, &q);
         for (label, _) in &items {
             let wv = wide(label);
             let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+        }
+        if sel >= 0 && (sel as usize) < items.len() {
+            let _ = SendMessageW(lb, LB_SETCURSEL, Some(WPARAM(sel as usize)), None);
+        }
+        if top > 0 {
+            let _ = SendMessageW(lb, LB_SETTOPINDEX, Some(WPARAM(top as usize)), None);
         }
         (*aux).targets = items.iter().map(|(_, t)| t.clone()).collect();
     }
@@ -3387,7 +3414,7 @@ fn open_settings_window(owner: HWND) {
         let fields: [(&str, i32, String); 3] = [
             ("Página inicial", ID_HOME, s.home.clone()),
             ("Mecanismo de pesquisa (use {q})", ID_SEARCH, s.search_engine.clone()),
-            ("Pasta de downloads (vazio = padrão)", ID_DLFDIR, s.downloads_dir.clone()),
+            ("Pasta de downloads (vazio = Downloads do Windows)", ID_DLFDIR, s.downloads_dir.clone()),
         ];
         for (label, id, val) in &fields {
             mk_static(hwnd, label, rr(28, y, 624, 20));

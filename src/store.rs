@@ -114,32 +114,88 @@ pub struct DownloadEntry {
     pub ts: u64,
 }
 
+fn same_download_path(a: &str, b: &str) -> bool {
+    a.replace('/', "\\").eq_ignore_ascii_case(&b.replace('/', "\\"))
+}
+
 pub fn add_download(file: &str, url: &str) {
     let mut d: Vec<DownloadEntry> = read_json("downloads.json");
+    // Um arquivo, uma linha: o mesmo download nao duplica na lista.
+    d.retain(|e| !same_download_path(&e.file, file));
     d.insert(0, DownloadEntry { file: file.into(), url: url.into(), ts: now() });
     d.truncate(500);
     write_json("downloads.json", &d);
 }
 
+pub fn remove_download(file: &str) {
+    let mut d: Vec<DownloadEntry> = read_json("downloads.json");
+    let before = d.len();
+    d.retain(|e| !same_download_path(&e.file, file));
+    if d.len() != before {
+        write_json("downloads.json", &d);
+    }
+}
+
+/// Entrada fantasma das versoes antigas: URL sem nome virava
+/// "-download.bin", entrava na lista ao iniciar e o arquivo nunca
+/// existiu. So some da LISTA; nenhum arquivo/pasta do Diego e apagado.
+fn is_phantom_download(file: &str, exists: bool) -> bool {
+    if exists {
+        return false;
+    }
+    let name = file.rsplit(['\\', '/']).next().unwrap_or(file);
+    name.eq_ignore_ascii_case("-download.bin")
+}
+
 pub fn load_downloads() -> Vec<DownloadEntry> {
-    read_json("downloads.json")
+    let raw: Vec<DownloadEntry> = read_json("downloads.json");
+    let mut seen: Vec<String> = Vec::new();
+    let mut clean: Vec<DownloadEntry> = Vec::new();
+    for e in raw.iter() {
+        if is_phantom_download(&e.file, PathBuf::from(&e.file).exists()) {
+            continue;
+        }
+        let key = e.file.replace('/', "\\").to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        clean.push(e.clone());
+    }
+    if clean.len() != raw.len() {
+        write_json("downloads.json", &clean);
+    }
+    clean
+}
+
+/// Pasta padrao: direto na Downloads do Windows, sem subpasta do Lua.
+/// A pasta antiga Downloads\\Lua Browser (ou VelozBrowser) que ja existe
+/// no PC fica intacta: nao apaga, nao move e nao cria outra.
+fn resolve_downloads_dir(custom: &str, profile: &str) -> PathBuf {
+    let downloads = PathBuf::from(profile).join("Downloads");
+    let custom = custom.trim();
+    if custom.is_empty() {
+        return downloads;
+    }
+    let parts: Vec<String> = custom
+        .split(['\\', '/'])
+        .filter(|x| !x.trim().is_empty())
+        .map(|x| x.trim().to_lowercase())
+        .collect();
+    let legacy = parts.len() >= 2
+        && parts[parts.len() - 2] == "downloads"
+        && (parts[parts.len() - 1] == "lua browser" || parts[parts.len() - 1] == "velozbrowser");
+    if legacy {
+        downloads
+    } else {
+        PathBuf::from(custom)
+    }
 }
 
 pub fn downloads_dir() -> PathBuf {
     let custom = read_json::<Settings>("settings.json").downloads_dir;
-    let d = if custom.trim().is_empty() {
-        let downloads = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads");
-        let lua = downloads.join("Lua Browser");
-        let antiga = downloads.join("VelozBrowser");
-        // Renomeia a pasta padrao antiga uma vez, sem apagar nem duplicar
-        // downloads. Se as duas existirem, nao mistura: usa a nova.
-        if !lua.exists() && antiga.is_dir() {
-            let _ = fs::rename(&antiga, &lua);
-        }
-        lua
-    } else {
-        PathBuf::from(custom.trim())
-    };
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    let d = resolve_downloads_dir(&custom, &profile);
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -173,6 +229,12 @@ pub fn dl_get(path: &str) -> Option<DlState> {
     dl_map().as_ref().and_then(|m| m.get(path).copied())
 }
 
+pub fn dl_remove(path: &str) {
+    if let Some(m) = dl_map().as_mut() {
+        m.remove(path);
+    }
+}
+
 /// Quantos downloads estao em andamento agora (state 0 = in progress).
 /// Usado pela atualizacao automatica para nao fechar no meio de um download.
 pub fn dl_active_count() -> usize {
@@ -198,8 +260,12 @@ pub fn dl_label(path: &str) -> String {
             if sz.is_empty() { format!("{pct}%") } else { format!("{pct}% · {sz}") }
         }
         Some(s) if s.state == 0 => "baixando…".into(),
+        Some(s) if s.state == 1 && s.total > 0 => {
+            format!("pausado · {}%", (s.received * 100 / s.total).clamp(0, 100))
+        }
         Some(s) if s.state == 1 => "pausado".into(),
-        Some(s) if s.state == 2 => "concluido".into(),
+        Some(s) if s.state == 2 => "concluído".into(),
+        Some(s) if s.state == 3 => "cancelado".into(),
         Some(_) => "interrompido".into(),
         None => String::new(),
     }
@@ -1265,3 +1331,37 @@ pub fn strong_password(p:&str)->Result<(),String>{
 }
 #[cfg(test)]
 mod account_tests{use super::*;#[test]fn senha_forte(){assert!(strong_password("Lua2026!").is_ok());assert!(strong_password("lua2026!").is_err());assert!(strong_password("Lua2026").is_err());}}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn padrao_direto_na_downloads_sem_subpasta() {
+        assert_eq!(
+            resolve_downloads_dir("", r"C:\Users\Diego"),
+            PathBuf::from(r"C:\Users\Diego\Downloads")
+        );
+        // ajuste antigo apontando para a subpasta do Lua volta ao padrao
+        assert_eq!(
+            resolve_downloads_dir(r"C:\Users\Diego\Downloads\Lua Browser", r"C:\Users\Diego"),
+            PathBuf::from(r"C:\Users\Diego\Downloads")
+        );
+        assert_eq!(
+            resolve_downloads_dir(r"C:\Users\Diego\Downloads\VelozBrowser", r"C:\Users\Diego"),
+            PathBuf::from(r"C:\Users\Diego\Downloads")
+        );
+        // pasta escolhida de verdade pelo usuario continua respeitada
+        assert_eq!(
+            resolve_downloads_dir(r"D:\Baixados", r"C:\Users\Diego"),
+            PathBuf::from(r"D:\Baixados")
+        );
+    }
+
+    #[test]
+    fn fantasma_sem_arquivo_sai_da_lista() {
+        assert!(is_phantom_download(r"C:\Users\Diego\Downloads\Lua Browser\-download.bin", false));
+        assert!(!is_phantom_download(r"C:\Users\Diego\Downloads\-download.bin", true));
+        assert!(!is_phantom_download(r"C:\Users\Diego\Downloads\arquivo.pdf", false));
+    }
+}

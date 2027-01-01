@@ -11,7 +11,7 @@ use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CoreWebView2EnvironmentOptions,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
-    HistoryChangedEventHandler,
+    HistoryChangedEventHandler, BytesReceivedChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler, WebMessageReceivedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, WebResourceRequestedEventHandler,
@@ -934,10 +934,13 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                     store::add_download(&dstr, &uri);
                 }
 
-                // progresso ao vivo: atualiza a lista de downloads
+                // progresso ao vivo: BytesReceivedChanged a cada bloco
+                // recebido (StateChanged sozinho nao atualiza a %) e
+                // StateChanged para concluir/cancelar/interromper.
                 {
                     let path2 = dstr.clone();
-                    let update = |o: &ICoreWebView2DownloadOperation, p: &str| {
+                    let uri2 = uri.clone();
+                    let update = move |o: &ICoreWebView2DownloadOperation, p: &str| {
                         unsafe {
                             let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                             let _ = o.State(&mut st);
@@ -945,25 +948,53 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                             let _ = o.BytesReceived(&mut rec);
                             let mut tot = 0i64;
                             let _ = o.TotalBytesToReceive(&mut tot);
-                            let code = match st {
-                                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => 2,
-                                COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => 1,
-                                _ => 0,
-                            };
-                            store::dl_set(p, rec, tot, code);
+                            if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                                store::dl_set(p, rec.max(tot), tot, 2);
+                                if !is_private {
+                                    store::add_download(p, &uri2);
+                                }
+                            } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                                let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+                                let _ = o.InterruptReason(&mut reason);
+                                let exists = std::path::Path::new(p).exists();
+                                if rec <= 0 && !exists {
+                                    // cancelado/interrompido sem baixar
+                                    // nada e sem arquivo: nao vira item
+                                    // fantasma na lista
+                                    if !is_private {
+                                        store::remove_download(p);
+                                    }
+                                    store::dl_remove(p);
+                                } else {
+                                    let code = if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED { 3 } else { 4 };
+                                    store::dl_set(p, rec, tot, code);
+                                }
+                            } else if store::dl_get(p).map(|x| x.state) != Some(1) {
+                                store::dl_set(p, rec, tot, 0);
+                            } else {
+                                // pausado: mantem o estado, atualiza numeros
+                                store::dl_set(p, rec, tot, 1);
+                            }
                         }
                     };
-                    let op2 = op.clone();
+                    let update2 = update.clone();
+                    let path3 = dstr.clone();
                     let h2 = StateChangedEventHandler::create(Box::new(move |o: Option<ICoreWebView2DownloadOperation>, _a: Option<IUnknown>| {
                         if let Some(op) = o { update(&op, &path2); }
-                        let _ = &op2;
                         Ok(())
                     }));
                     let mut tok2 = reg_token();
                     let _ = unsafe { op.add_StateChanged(&h2, &mut tok2) };
                     std::mem::forget(h2);
+                    let h3 = BytesReceivedChangedEventHandler::create(Box::new(move |o: Option<ICoreWebView2DownloadOperation>, _a: Option<IUnknown>| {
+                        if let Some(op) = o { update2(&op, &path3); }
+                        Ok(())
+                    }));
+                    let mut tok3 = reg_token();
+                    let _ = unsafe { op.add_BytesReceivedChanged(&h3, &mut tok3) };
+                    std::mem::forget(h3);
                     dl_register_op(&dstr, &op);
-                    update(&op, &dstr);
+                    store::dl_set(&dstr, 0, 0, 0);
                 }
             }
             Ok(())
@@ -1157,21 +1188,90 @@ pub fn dl_forget(path: &str) {
     DLOPS.with(|m| { m.borrow_mut().remove(path); });
 }
 
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Nome seguro para o Windows: sem caminho, sem caractere proibido,
+/// sem ponto/espaco no fim e nunca vazio nem comecando com "-".
+fn sanitize_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['\\', '/']).next().unwrap_or(raw);
+    let mut name: String = base
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    name = name.trim().trim_matches(['.', ' ', '-']).trim().to_string();
+    if name.is_empty() {
+        return String::new();
+    }
+    let stem = name.split('.').next().unwrap_or("").to_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"].contains(&stem.as_str()) {
+        name = format!("{name}_");
+    }
+    if name.chars().count() > 180 {
+        name = name.chars().take(180).collect::<String>().trim_matches(['.', ' ']).to_string();
+    }
+    name
+}
+
 fn suggested_name(uri: &str, content_disposition: &str) -> String {
-    if let Some(i) = content_disposition.find("filename=") {
-        let rest = &content_disposition[i + 9..];
-        let name = rest.trim_start_matches('"').split('"').next().unwrap_or("");
-        if !name.is_empty() && !name.contains('/') && !name.contains('\\') {
-            return name.to_string();
+    // 1) nome real que o servidor manda (filename*=UTF-8''... ou filename=)
+    let lower = content_disposition.to_lowercase();
+    for key in ["filename*=", "filename="] {
+        if let Some(i) = lower.find(key) {
+            let rest = &content_disposition[i + key.len()..];
+            let mut value = rest.split(';').next().unwrap_or("").trim().trim_matches('"').to_string();
+            if key == "filename*=" {
+                // formato charset'idioma'valor
+                let parts: Vec<&str> = value.splitn(3, '\'').collect();
+                if parts.len() == 3 {
+                    value = parts[2].to_string();
+                }
+            }
+            let name = sanitize_file_name(&percent_decode(&value));
+            if !name.is_empty() {
+                return with_extension(name);
+            }
         }
     }
-    let tail = uri.rsplit('/').next().unwrap_or("download");
-    let tail = tail.split('?').next().unwrap_or("download");
-    let tail = tail.split('#').next().unwrap_or("download");
-    if tail.is_empty() || !tail.contains('.') {
-        format!("{tail}-download.bin")
+    // 2) ultimo trecho nao vazio do caminho da URL (URL terminando em
+    //    "/" era a causa do "-download.bin" fantasma)
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    if let Some(tail) = path.rsplit('/').find(|x| !x.trim().is_empty()) {
+        // ignora o dominio quando a URL nao tem caminho de arquivo
+        let after_scheme = path.split("://").nth(1).unwrap_or(path);
+        if after_scheme.contains('/') {
+            let name = sanitize_file_name(&percent_decode(tail));
+            if !name.is_empty() {
+                return with_extension(name);
+            }
+        }
+    }
+    "download.bin".to_string()
+}
+
+fn with_extension(name: String) -> String {
+    let has_ext = name.rsplit('.').next().map(|e| !e.is_empty() && e.len() <= 12 && name.contains('.')).unwrap_or(false)
+        && !name.starts_with('.');
+    if has_ext {
+        name
     } else {
-        tail.to_string()
+        format!("{name}.bin")
     }
 }
 
@@ -1182,12 +1282,47 @@ fn unique_path(p: &std::path::Path) -> std::path::PathBuf {
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
     for i in 1..1000 {
-        let cand = p.with_file_name(format!("{stem} ({i}).{ext}"));
+        let file = if ext.is_empty() {
+            format!("{stem} ({i})")
+        } else {
+            format!("{stem} ({i}).{ext}")
+        };
+        let cand = p.with_file_name(file);
         if !cand.exists() {
             return cand;
         }
     }
     p.to_path_buf()
+}
+
+#[cfg(test)]
+mod download_name_tests {
+    use super::suggested_name;
+
+    #[test]
+    fn url_sem_nome_nao_vira_fantasma() {
+        assert_eq!(suggested_name("https://site.example/", ""), "download.bin");
+        assert_eq!(suggested_name("https://site.example", ""), "download.bin");
+        assert_eq!(suggested_name("", ""), "download.bin");
+        assert!(!suggested_name("https://site.example/pasta/", "").starts_with('-'));
+    }
+
+    #[test]
+    fn nome_real_do_servidor_e_da_url() {
+        assert_eq!(
+            suggested_name("https://site.example/baixar?id=9", "attachment; filename=\"Relatorio Final.pdf\""),
+            "Relatorio Final.pdf"
+        );
+        assert_eq!(
+            suggested_name("https://site.example/x", "attachment; filename*=UTF-8''Curr%C3%ADculo.pdf"),
+            "Currículo.pdf"
+        );
+        assert_eq!(
+            suggested_name("https://site.example/arquivos/Meu%20Arquivo.zip?token=1", ""),
+            "Meu Arquivo.zip"
+        );
+        assert_eq!(suggested_name("https://site.example/sem-extensao", ""), "sem-extensao.bin");
+    }
 }
 
 
