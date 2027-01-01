@@ -977,6 +977,15 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 let mut cp = PWSTR::null();
                 let cd = if unsafe { op.ContentDisposition(&mut cp) }.is_ok() { take_pwstr(cp) } else { String::new() };
                 let name = suggested_name(&uri, &cd);
+                // Trava anti-loop: o mesmo arquivo comecando de novo
+                // em poucos segundos e repeticao do motor/retry, nao
+                // clique novo. Cancela o duplicado sem apagar nada e
+                // sem criar outro "(1)", "(2)" na pasta Downloads.
+                if download_started_recently(&name) {
+                    let _ = unsafe { a.SetCancel(true) };
+                    let _ = unsafe { a.SetHandled(true) };
+                    return Ok(());
+                }
                 let dest = unique_path(&store::downloads_dir().join(&name));
                 let dstr = dest.to_string_lossy().to_string();
                 let v = wide(&dstr);
@@ -1277,6 +1286,26 @@ pub fn dl_op(path: &str) -> Option<ICoreWebView2DownloadOperation> {
 
 pub fn dl_forget(path: &str) {
     DLOPS.with(|m| { m.borrow_mut().remove(path); });
+}
+
+thread_local! {
+    static DL_RECENT: std::cell::RefCell<std::collections::HashMap<String, std::time::Instant>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn download_started_recently(name: &str) -> bool {
+    let key = name.to_lowercase();
+    DL_RECENT.with(|m| {
+        let mut map = m.borrow_mut();
+        let now = std::time::Instant::now();
+        map.retain(|_, at| now.duration_since(*at).as_secs() < 20);
+        if map.contains_key(&key) {
+            true
+        } else {
+            map.insert(key, now);
+            false
+        }
+    })
 }
 
 fn percent_decode(s: &str) -> String {
