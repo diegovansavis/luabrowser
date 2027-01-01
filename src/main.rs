@@ -3721,7 +3721,7 @@ pub fn register_default_browser_candidate() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
 }
 
-fn chosen_prog_id(latest: &str, legacy: &str) -> &str {
+fn chosen_prog_id<'a>(latest: &'a str, legacy: &'a str) -> &'a str {
     // Windows 11 novo grava a escolha real em UserChoiceLatest e pode
     // deixar UserChoice velho para tras. Ex.: Lua vira padrao, depois
     // Chrome vira padrao, mas a chave antiga continua LuaBrowserHTML;
