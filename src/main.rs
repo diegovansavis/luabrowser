@@ -2429,7 +2429,28 @@ fn centered_rect(owner: HWND, ww: i32, wh: i32) -> (i32,i32) {
         if owner.is_invalid() || GetWindowRect(owner, &mut area).is_err() || area.right-area.left < ww || area.bottom-area.top < wh {
             let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         }
-        (area.left + ((area.right-area.left-ww)/2).max(0), area.top + ((area.bottom-area.top-wh)/2).max(0))
+        let mut wa = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let x = (area.left + ((area.right-area.left-ww)/2).max(0)).clamp(wa.left, (wa.right-ww).max(wa.left));
+        let y = (area.top + ((area.bottom-area.top-wh)/2).max(0)).clamp(wa.top, (wa.bottom-wh).max(wa.top));
+        (x, y)
+    }
+}
+
+/// Tamanho EXTERNO da janela para a área útil (client) ter exatamente
+/// cw x ch. Sem isso, a barra de título e as bordas comem a altura
+/// pedida e os botões de baixo ficam cortados (foi o erro do aviso de
+/// permissão: janela de 330 com botões terminando em 298 da área útil
+/// de só ~291). Vale em qualquer escala do Windows porque o cálculo
+/// usa as métricas reais da moldura daquele estilo.
+fn outer_size(style: WINDOW_STYLE, ex_style: WINDOW_EX_STYLE, cw: i32, ch: i32) -> (i32, i32) {
+    unsafe {
+        let mut rc = RECT { left: 0, top: 0, right: cw, bottom: ch };
+        if AdjustWindowRectEx(&mut rc, style, false, ex_style).is_ok() {
+            (rc.right - rc.left, rc.bottom - rc.top)
+        } else {
+            (cw, ch + 40)
+        }
     }
 }
 fn dark_title(hwnd: HWND) {
@@ -2590,7 +2611,9 @@ fn open_list_window(owner: HWND, kind: i32) {
         }
         let title = match kind {1=>"Histórico",3=>"Favoritos",4=>"Senhas salvas",5=>"Permissões dos sites",6=>"Importar de outro navegador — Lua Browser",_=>"Downloads"};
         let wv = wide(title);
-        let (ww, wh) = (680, if kind==6{600}else if kind==3||kind==2{590}else{530});
+        // área útil desejada; o tamanho externo soma título e bordas
+        let (cw, ch) = (680, if kind==6{600}else if kind==3||kind==2{590}else{530});
+        let (ww, wh) = outer_size(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cw, ch);
         // Centralizada na janela do Lua (ou na area de trabalho), nunca no canto.
         let mut area = RECT::default();
         if owner.is_invalid() || GetWindowRect(owner, &mut area).is_err() || area.right-area.left < ww {
@@ -3108,8 +3131,9 @@ fn open_account_window(owner:HWND){unsafe{
  let hinst=HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
  let cls=w!("LuaAccount");
  let _=RegisterClassExW(&WNDCLASSEXW{cbSize:std::mem::size_of::<WNDCLASSEXW>()as u32,style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(account_proc),hInstance:hinst,hIcon:LoadIconW(Some(hinst),PCWSTR(1usize as *const u16)).unwrap_or_default(),hCursor:LoadCursorW(None,IDC_ARROW).unwrap_or_default(),hbrBackground:CreateSolidBrush(COLORREF(0x0038302B)),lpszClassName:cls,..Default::default()});
- let (x,y)=centered_rect(owner,640,730);let title=wide("Conta Lua Browser");
- let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),cls,PCWSTR(title.as_ptr()),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,640,730,Some(owner),None,Some(hinst),None){Ok(h)=>h,Err(_)=>return};
+ let (ww,wh)=outer_size(WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),640,730);
+ let (x,y)=centered_rect(owner,ww,wh);let title=wide("Conta Lua Browser");
+ let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),cls,PCWSTR(title.as_ptr()),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,ww,wh,Some(owner),None,Some(hinst),None){Ok(h)=>h,Err(_)=>return};
  dark_title(hwnd);let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);
 }}
 unsafe extern "system" fn account_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
@@ -3233,10 +3257,12 @@ fn open_settings_window(owner: HWND) {
             ..Default::default()
         });
         let wv = wide("Configurações — Lua Browser");
+        let (ww, wh) = outer_size(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), 680, 860);
+        let (wx, wy) = centered_rect(owner, ww, wh);
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            { let (x,y)=centered_rect(owner,680,860); x }, { let (_,y)=centered_rect(owner,680,860); y }, 680, 860,
+            wx, wy, ww, wh,
             Some(owner), None, Some(hinst), None,
         ) { Ok(h) => h, Err(_) => { return; } };
 
@@ -3472,10 +3498,12 @@ fn open_extensions_window(owner: HWND) {
             ..Default::default()
         });
         let wv = wide("Extensões — Lua Browser");
+        let (ww, wh) = outer_size(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), 680, 560);
+        let (wx, wy) = centered_rect(owner, ww, wh);
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0), cls, PCWSTR(wv.as_ptr()),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            { let (x,_)=centered_rect(owner,680,560); x }, { let (_,y)=centered_rect(owner,680,560); y }, 680, 560,
+            wx, wy, ww, wh,
             Some(owner), None, Some(hinst), None,
         ) { Ok(h) => h, Err(_) => return };
         dark_title(hwnd);
@@ -4226,7 +4254,12 @@ fn show_update_dialog(owner: HWND) {
         // centralizado na janela principal, dentro da área útil
         let mut orc = RECT::default();
         let _ = GetWindowRect(owner, &mut orc);
-        let (dw, dh) = (560, 500);
+        let (dw, dh) = outer_size(
+            WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0),
+            WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
+            560,
+            500,
+        );
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,
@@ -4470,7 +4503,15 @@ pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, boo
             });
         });
 
-        let (dw, dh) = (540, 330);
+        // área útil 540x330: botões terminam em 298, com 32 de respiro
+        // embaixo. O tamanho externo soma título e bordas — sem isso a
+        // moldura comia a altura e os botões ficavam cortados.
+        let (dw, dh) = outer_size(
+            WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0),
+            WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
+            540,
+            330,
+        );
         let (x, y) = centered_rect(owner, dw, dh);
         let model = Box::into_raw(Box::new(PermissionDlgModel {
             owner: owner.0 as isize,
