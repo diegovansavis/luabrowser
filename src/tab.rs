@@ -41,6 +41,9 @@ pub struct Tab {
     pub retry_url: String,
     pub retry_count: u8,
     pub retry_gen: u64,
+    pub download_nav_id: u64,
+    pub download_prev_url: String,
+    pub download_prev_title: String,
 }
 
 impl Tab {
@@ -60,6 +63,9 @@ impl Tab {
             retry_url: String::new(),
             retry_count: 0,
             retry_gen: 0,
+            download_nav_id: 0,
+            download_prev_url: String::new(),
+            download_prev_title: String::new(),
         }
     }
 
@@ -634,6 +640,27 @@ fn retryable_url(url: &str) -> bool {
         && !url.contains("VZ_ERR") && !url.contains("VZ_NTP")
 }
 
+/// Link direto de arquivo (ex.: .exe do GitHub): a navegacao vira
+/// download e o WebView2 conclui a navegacao como falha
+/// (connection aborted) antes do DownloadStarting. Isso nunca pode
+/// entrar no retry nem virar pagina de erro, senao o Lua tenta baixar
+/// de novo e mostra "Esta pagina nao abriu" em vez de baixar.
+fn is_direct_download_url(url: &str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return false;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
+    if path.contains("/releases/download/") || path.contains("/releases/latest/download/") {
+        return true;
+    }
+    let Some(file) = path.rsplit('/').next() else { return false };
+    let Some(ext) = file.rsplit('.').next() else { return false };
+    file.contains('.') && matches!(ext,
+        "exe" | "msi" | "msix" | "appx" | "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz"
+        | "iso" | "img" | "apk" | "dmg" | "pkg" | "deb" | "rpm" | "bin" | "crx"
+        | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp")
+}
+
 fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
     // NavigationStarting -> loading = true
     {
@@ -646,8 +673,19 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 if unsafe { args.Uri(&mut p) }.is_ok() { uri = take_pwstr(p); }
             }
             if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
-                t.loading = true;
                 if nav_id != 0 { t.nav_id = nav_id; }
+                if is_direct_download_url(&uri) {
+                    // Download direto: guarda a pagina atual, nao entra
+                    // no retry e nao troca o endereco da aba.
+                    t.download_nav_id = nav_id;
+                    t.download_prev_url = t.url.clone();
+                    t.download_prev_title = t.title.clone();
+                    t.loading = false;
+                    t.retry_url.clear();
+                    t.retry_count = 0;
+                    t.retry_gen = t.retry_gen.wrapping_add(1);
+                } else {
+                t.loading = true;
                 if retryable_url(&uri) {
                     if t.retry_url != uri {
                         // navegacao nova do usuario cancela retry antigo
@@ -656,6 +694,7 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                         t.retry_gen = t.retry_gen.wrapping_add(1);
                     }
                     t.nav_url = uri;
+                }
                 }
             }
             crate::set_edit_dirty(false);
@@ -688,7 +727,22 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 }
                 // Conclusao velha de navegacao substituida nao mexe na aba.
                 let stale = nav_id != 0 && t.nav_id != 0 && nav_id < t.nav_id;
-                if !stale {
+                if !stale && nav_id != 0 && nav_id == t.download_nav_id {
+                    // Navegacao que virou download: falha esperada do
+                    // motor, sem retry e sem pagina de erro. A aba fica
+                    // na pagina anterior, sem aba vazia.
+                    t.loading = false;
+                    t.retry_url.clear();
+                    t.retry_count = 0;
+                    t.retry_gen = t.retry_gen.wrapping_add(1);
+                    if !t.download_prev_url.is_empty() {
+                        t.url = t.download_prev_url.clone();
+                    }
+                    if !t.download_prev_title.is_empty() {
+                        t.title = t.download_prev_title.clone();
+                    }
+                    t.download_nav_id = 0;
+                } else if !stale {
                     if let Some(w) = &wv {
                         let mut sp = PWSTR::null();
                         if unsafe { w.Source(&mut sp) }.is_ok() {
@@ -830,7 +884,7 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                     let src = take_pwstr(sp);
                     if src.contains("VZ_NTP") {
                         t.url = String::new();
-                    } else if !src.is_empty() && src != "about:blank" && !src.contains("VZ_ERR") {
+                    } else if !src.is_empty() && src != "about:blank" && !src.contains("VZ_ERR") && !is_direct_download_url(&src) {
                         t.url = src;
                     }
                 }
@@ -915,7 +969,7 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
     // DownloadStarting -> salva em Downloads\Lua Browser sem dialogo
     // (evento existe a partir do ICoreWebView2_4)
     if let Ok(wv4) = webview.cast::<ICoreWebView2_4>() {
-        let h = DownloadStartingEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2DownloadStartingEventArgs>| {
+        let h = DownloadStartingEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2DownloadStartingEventArgs>| {
             let Some(a) = args else { return Ok(()) };
             if let Ok(op) = unsafe { a.DownloadOperation() } {
                 let mut up = PWSTR::null();
@@ -928,6 +982,43 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 let v = wide(&dstr);
                 let _ = unsafe { a.SetResultFilePath(PCWSTR(v.as_ptr())) };
                 let _ = unsafe { a.SetHandled(true) };
+                // Download comecou de verdade: cancela qualquer retry
+                // agendado da navegacao e mantem a aba na pagina atual.
+                {
+                    let b = unsafe { &mut *(bptr as *mut Browser) };
+                    if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+                        t.loading = false;
+                        t.retry_url.clear();
+                        t.retry_count = 0;
+                        t.retry_gen = t.retry_gen.wrapping_add(1);
+                        if !t.download_prev_url.is_empty() {
+                            t.url = t.download_prev_url.clone();
+                        }
+                        if !t.download_prev_title.is_empty() {
+                            t.title = t.download_prev_title.clone();
+                        }
+                        t.download_nav_id = 0;
+                    }
+                    // Aba nova aberta so para baixar nao fica vazia:
+                    // fecha se ha outra aba; se e a unica, volta para
+                    // a pagina de nova guia.
+                    let empty_download_tab = b.tabs.iter().find(|t| t.id == id)
+                        .map(|t| t.download_prev_url.is_empty()).unwrap_or(false);
+                    if empty_download_tab && b.tabs.len() > 1 {
+                        crate::post_close_tab(b.hwnd, id);
+                    } else if empty_download_tab {
+                        if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+                            t.url.clear();
+                            t.title = "Nova aba".into();
+                        }
+                        if let Some(w) = &sender {
+                            let ntp = b.newtab_url();
+                            let v = wide(&ntp);
+                            let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+                        }
+                    }
+                    crate::refresh_chrome(b);
+                }
                 // aba anonima baixa o arquivo mas nao entra na lista de downloads
                 let is_private = unsafe { (*(bptr as *mut Browser)).tabs.iter().find(|t| t.id == id).map(|t| t.private).unwrap_or(false) };
                 if !is_private {
@@ -1298,7 +1389,17 @@ fn unique_path(p: &std::path::Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod download_name_tests {
-    use super::suggested_name;
+    use super::{is_direct_download_url, suggested_name};
+
+    #[test]
+    fn link_direto_exe_e_download_nao_pagina() {
+        assert!(is_direct_download_url("https://github.com/diegovansavis/plumaiso/releases/latest/download/PlumaISO-Setup.exe"));
+        assert!(is_direct_download_url("https://site.example/arquivos/Programa.EXE?token=1"));
+        assert!(is_direct_download_url("https://site.example/pacote.zip"));
+        assert!(!is_direct_download_url("https://site.example/pagina.html"));
+        assert!(!is_direct_download_url("https://www.google.com/"));
+        assert!(!is_direct_download_url("https://site.example/video.mp4"));
+    }
 
     #[test]
     fn url_sem_nome_nao_vira_fantasma() {
