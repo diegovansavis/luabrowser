@@ -29,7 +29,7 @@ const MAX_ICON: usize = 1 << 20;
 const MAX_PAGE: usize = 1 << 20;
 const MISSING_RETRY: Duration = Duration::from_secs(10 * 60);
 const DECODE_RETRY: Duration = Duration::from_secs(30);
-const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LuaBrowser/1.6.2 Safari/537.36";
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 LuaBrowser/1.7.3";
 
 struct Entry {
     bytes: Vec<u8>,
@@ -945,6 +945,55 @@ fn read_stream_all(st: &IStream) -> Option<Vec<u8>> {
     }
 }
 
+
+/// Guarda ícone vindo de fora (importação do Chrome) no cache
+/// persistente, sem duplicar favorito. Ícone inválido não entra.
+pub fn seed_icon(url: &str, bytes: Vec<u8>) -> bool {
+    let Some(key) = origin_of(url) else { return false };
+    if image_kind(&bytes).is_none() || !validate_image(&bytes) {
+        return false;
+    }
+    save_disk(&key, &bytes);
+    clear_missing(&key);
+    let mut g = cache();
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(old) = m.get(&key).and_then(|e| e.bmp) {
+        unsafe {
+            let _ = DeleteObject(HBITMAP(old as *mut c_void).into());
+        }
+    }
+    m.insert(key, Entry { bytes, bmp: None });
+    true
+}
+
+/// Ícones já guardados pelo Chrome/Brave/Edge nos perfis, lidos uma
+/// vez por abertura e só para origens que já são favorito aqui.
+/// Resolve site fora do ar (ícone continua) e site que bloqueia a
+/// busca própria (ex.: Netflix, que no Chrome mostra o N vermelho).
+static CHROME_ICONS: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
+
+fn chrome_icon_for(key: &str) -> Option<Vec<u8>> {
+    let mut g = CHROME_ICONS.lock().unwrap();
+    if g.is_none() {
+        let wanted: HashSet<String> = crate::store::load_favorites()
+            .iter()
+            .filter_map(|f| origin_of(&f.url))
+            .collect();
+        let mut map: HashMap<String, Vec<u8>> = HashMap::new();
+        if !wanted.is_empty() {
+            for (page_url, bytes) in crate::store::chromium_favicons() {
+                if let Some(origin) = origin_of(&page_url) {
+                    if wanted.contains(&origin) {
+                        map.entry(origin).or_insert(bytes);
+                    }
+                }
+            }
+        }
+        *g = Some(map);
+    }
+    g.as_ref().and_then(|m| m.get(key).cloned())
+}
+
 /// Busca o ícone do favorito em segundo plano (uma vez por origem),
 /// guarda em cache local e repinta. Sem ícone válido, fica a inicial
 /// e tenta de novo depois do prazo de ausência temporária.
@@ -972,7 +1021,12 @@ pub fn prefetch(url: &str, hwnd: HWND) {
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut c_void);
-        match find_icon(&url) {
+        // primeiro o ícone que o Chrome já tem guardado (site fora
+        // do ar ou que bloqueia a busca); depois a busca no site
+        let found = chrome_icon_for(&key)
+            .filter(|b| image_kind(b).is_some() && validate_image(b))
+            .or_else(|| find_icon(&url));
+        match found {
             Some(bytes) => store_icon(&key, bytes, hwnd),
             None => mark_missing(&key, MISSING_RETRY),
         }

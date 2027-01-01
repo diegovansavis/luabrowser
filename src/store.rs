@@ -815,9 +815,37 @@ pub fn merge_history(imported:Vec<HistoryEntry>)->usize{
     merged.sort_by_key(|e|std::cmp::Reverse(e.ts));merged.truncate(2000);
     let added=merged.len().saturating_sub(before);write_json("history.json",&merged);added
 }
+
+fn favicons_from_file(path:&PathBuf)->Vec<(String,Vec<u8>,i64)>{
+    with_sqlite_copy(path,|conn|{
+        let mut st=conn.prepare("SELECT m.page_url,b.image_data,COALESCE(b.width,0) FROM icon_mapping m JOIN favicon_bitmaps b ON b.icon_id=m.icon_id WHERE b.image_data IS NOT NULL AND length(b.image_data)>0").map_err(|e|e.to_string())?;
+        let rows=st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?))).map_err(|e|e.to_string())?;
+        let mut o=Vec::new();for r in rows{o.push(r.map_err(|e|e.to_string())?);}Ok(o)
+    }).unwrap_or_default()
+}
+/// Ícones que o Chrome/Brave/Edge já guardam no perfil (arquivo
+/// "Favicons", SQLite): (page_url, imagem). Site fora do ar ou que
+/// bloqueia a busca (ex.: Netflix) continua com o ícone certo na
+/// barra, sem duplicar favorito nenhum. Só leitura, em cópia.
+pub fn chromium_favicons()->Vec<(String,Vec<u8>)>{
+    let mut best:std::collections::HashMap<String,(i64,Vec<u8>)>=std::collections::HashMap::new();
+    for src in detect_import_sources(){
+        if src.kind!=ImportKind::Chromium{continue;}
+        let path=src.profile_dir.join("Favicons");
+        if !path.is_file(){continue;}
+        let rows=favicons_from_file(&path);
+        for (url,bytes,width) in rows{
+            if !(url.starts_with("http://")||url.starts_with("https://")){continue;}
+            // melhor tamanho: >=32 o menor possível, senão o maior
+            let better=match best.get(&url){None=>true,Some((w,_))=>if *w>=32&&width>=32{width<*w}else{width>*w}};
+            if better{best.insert(url,(width,bytes));}
+        }
+    }
+    best.into_iter().map(|(url,(_,bytes))|(url,bytes)).collect()
+}
 pub fn import_from_source(src:&ImportSource,opt:ImportOptions)->Result<ImportResult,String>{
     let mut result=ImportResult::default();
-    if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);}
+    if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);{let hosts:std::collections::HashSet<String>=load_favorites().iter().filter_map(|f|f.url.split('/').nth(2).map(|h|h.to_ascii_lowercase())).collect();for (url,bytes) in chromium_favicons(){if url.split('/').nth(2).map(|h|hosts.contains(&h.to_ascii_lowercase())).unwrap_or(false){crate::favicon::seed_icon(&url,bytes);}}}}
     if opt.history{result.history=merge_history(source_history(src));}
     if opt.search_engine{if let Some(t)=source_search_engine(src){let mut s=load_settings();s.search_engine=t;save_settings(&s);result.search_engine=true;}}
     let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=IMPORT_PROMPT_VERSION;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
@@ -924,6 +952,19 @@ mod import_tests{
         // log prova que Profile 4 foi conferido
         let mut lines=Vec::new();diag_candidate(&mut lines,"Google Chrome",&chrome);
         assert!(lines.iter().any(|x|x.contains("perfil conferido: Profile 4")&&x.contains("AccountBookmarks")));
+        let _=fs::remove_dir_all(root);
+    }
+    #[test]fn chromium_favicons_best_size_from_profile(){
+        let root=std::env::temp_dir().join(format!("lua-fav-test-{}",now()));
+        let prof=root.join("local/Google/Chrome/User Data/Default");
+        fs::create_dir_all(&prof).unwrap();
+        fs::write(prof.join("Bookmarks"),r#"{"roots":{"bookmark_bar":{"children":[{"name":"N","type":"url","url":"https://www.netflix.com/"}]}}}"#).unwrap();
+        let conn=rusqlite::Connection::open(prof.join("Favicons")).unwrap();
+        conn.execute_batch("CREATE TABLE favicons(id INTEGER PRIMARY KEY,url TEXT,icon_type INTEGER);CREATE TABLE favicon_bitmaps(id INTEGER PRIMARY KEY,icon_id INTEGER,last_updated INTEGER,image_data BLOB,width INTEGER,height INTEGER,last_requested INTEGER);CREATE TABLE icon_mapping(id INTEGER PRIMARY KEY,page_url TEXT,icon_id INTEGER);INSERT INTO favicons VALUES(1,'https://www.netflix.com/favicon.ico',1);INSERT INTO favicon_bitmaps VALUES(1,1,0,X'89504E47',16,16,0),(2,1,0,X'89504E470D0A',32,32,0),(3,1,0,X'89504E470D0A1A',64,64,0);INSERT INTO icon_mapping VALUES(1,'https://www.netflix.com/',1);").unwrap();
+        drop(conn);
+        let rows=favicons_from_file(&prof.join("Favicons"));
+        assert_eq!(rows.len(),3);
+        assert!(rows.iter().any(|(u,_,w)|u=="https://www.netflix.com/"&&*w==32));
         let _=fs::remove_dir_all(root);
     }
     #[test]fn import_state_survives_stale_settings_and_update(){
