@@ -2773,7 +2773,9 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         24 => { import_html_ui(hwnd); }
                         11 | 12 => {
                             let mut st=store::load_settings();
-                            if !st.browser_import_done { st.browser_import_prompt_version=5; store::save_settings(&st); }
+                            if !st.browser_import_done { st.browser_import_prompt_version=store::IMPORT_PROMPT_VERSION; store::save_settings(&st); }
+                            let owner=owner_window(hwnd);
+                            if let Some(b)=browser_ptr(owner){(*b).settings=store::load_settings();}
                             let _=DestroyWindow(hwnd);
                         }
                         _ => {}
@@ -3036,34 +3038,33 @@ fn copy_import_log(hwnd:HWND){unsafe{
     use windows::Win32::System::Memory::{GlobalAlloc,GlobalLock,GlobalUnlock,GMEM_MOVEABLE};
     let mut copied=false;
     if OpenClipboard(Some(hwnd)).is_ok(){let _=EmptyClipboard();let wv=wide(&text);if let Ok(h)=GlobalAlloc(GMEM_MOVEABLE,wv.len()*2){let ptr=GlobalLock(h) as *mut u16;std::ptr::copy_nonoverlapping(wv.as_ptr(),ptr,wv.len());let _=GlobalUnlock(h);copied=SetClipboardData(13,Some(HANDLE(h.0))).is_ok();}let _=CloseClipboard();}
-    let msg=wide(if copied{"Log de erro copiado, sem titulos, URLs ou senhas. Cole para enviar."}else{"Nao consegui copiar o log de erro."});
-    let _=MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),w!("Log de erro"),MB_ICONINFORMATION|MB_OK);
+    show_dark_message(hwnd,"Log de erro — Lua Browser","Log de erro",if copied{"Log copiado, sem títulos, URLs ou senhas.\r\nCole para enviar."}else{"Não consegui copiar o log de erro."},copied);
 }}
 fn import_selected_browser(hwnd:HWND){unsafe{
     let sel=SendMessageW(GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default(),LB_GETCURSEL,None,None).0 as i32;
     let Some(aux)=list_aux(hwnd)else{return};
     if sel<0 || sel as usize>=(*aux).sources.len(){
-        let _=MessageBoxW(Some(hwnd),w!("Escolha um navegador da lista para importar."),w!("Importar"),MB_ICONINFORMATION|MB_OK);return;
+        show_dark_message(hwnd,"Importar — Lua Browser","Escolha um navegador","Escolha um navegador da lista para importar.",false);return;
     }
     let src=(&(*aux).sources)[sel as usize].clone();
     let opt=store::ImportOptions{favorites:check_val(hwnd,20),history:check_val(hwnd,21),search_engine:check_val(hwnd,22)};
     if !opt.favorites && !opt.history && !opt.search_engine{
-        let _=MessageBoxW(Some(hwnd),w!("Marque pelo menos uma opção para importar."),w!("Importar"),MB_ICONINFORMATION|MB_OK);return;
+        show_dark_message(hwnd,"Importar — Lua Browser","Marque uma opção","Marque pelo menos uma opção para importar.",false);return;
     }
     match store::import_from_source(&src,opt){
         Ok(r)=>{
             let owner=owner_window(hwnd);
             if let Some(b)=browser_ptr(owner){(*b).favs=store::load_favorites();(*b).settings=store::load_settings();refresh_chrome(&mut *b);}
-            let m=wide(&format!("Importado do {}.\n\nFavoritos na barra: {}\nHistórico: {}\nBuscador: {}\n\nSenhas não foram importadas.",src.name,r.favorites,r.history,if r.search_engine{"importado"}else{"mantido"}));
-            let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Importação concluída"),MB_ICONINFORMATION|MB_OK);
+            let body=format!("Importado do {}.\r\nFavoritos na barra: {}  •  Histórico: {}  •  Buscador: {}.\r\nSenhas não foram importadas.",src.name,r.favorites,r.history,if r.search_engine{"importado"}else{"mantido"});
+            show_dark_message(hwnd,"Importação concluída — Lua Browser","Importação concluída",&body,true);
             let _=DestroyWindow(hwnd);
         }
-        Err(e)=>{let m=wide(&format!("Não consegui importar do {}: {e}",src.name));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Importar"),MB_ICONERROR|MB_OK);}
+        Err(e)=>{show_dark_message(hwnd,"Importar — Lua Browser","Não consegui importar",&format!("Não consegui importar do {}: {e}",src.name),false);}
     }
 }}
 fn import_browser_ui(owner:HWND){
     if store::detect_import_sources().is_empty(){unsafe{
-        let _=MessageBoxW(Some(owner),w!("Não encontrei Chrome, Edge, Brave, Firefox nem favoritos antigos neste PC.\n\nVocê ainda pode importar um arquivo HTML de favoritos."),w!("Importar"),MB_ICONINFORMATION|MB_OK);
+        show_dark_message(owner,"Importar — Lua Browser","Nenhum navegador encontrado","Não encontrei Chrome, Edge, Brave, Firefox nem favoritos antigos neste PC.\r\nVocê ainda pode importar um arquivo HTML de favoritos.",false);
     }return;}
     open_list_window(owner,6);
 }
@@ -3076,7 +3077,7 @@ fn pick_file(owner:HWND)->Option<std::path::PathBuf>{
  use windows::Win32::UI::Shell::{FileOpenDialog,IFileOpenDialog,SIGDN_FILESYSPATH,FOS_FORCEFILESYSTEM};
  unsafe{let dlg:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER).ok()?;let _=dlg.SetOptions(FOS_FORCEFILESYSTEM);let title=wide("Escolha o arquivo HTML de favoritos");let _=dlg.SetTitle(PCWSTR(title.as_ptr()));dlg.Show(Some(owner)).ok()?;let item=dlg.GetResult().ok()?;let pw=item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;let text=pw.to_string().ok();CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));text.map(std::path::PathBuf::from)}
 }
-fn import_html_ui(hwnd:HWND){if let Some(path)=pick_file(hwnd){match std::fs::read_to_string(&path){Ok(text)=>{let n=store::merge_favorites(store::parse_bookmarks_html(&text));unsafe{if let Some(b)=browser_ptr(owner_window(hwnd)){(*b).favs=store::load_favorites();refresh_chrome(&mut *b);}let m=wide(&format!("Favoritos HTML importados. Total processado: {n}."));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONINFORMATION|MB_OK);}}Err(e)=>unsafe{let m=wide(&format!("Nao consegui ler: {e}"));let _=MessageBoxW(Some(hwnd),PCWSTR(m.as_ptr()),w!("Favoritos"),MB_ICONERROR|MB_OK);}}}}
+fn import_html_ui(hwnd:HWND){if let Some(path)=pick_file(hwnd){match std::fs::read_to_string(&path){Ok(text)=>{let n=store::merge_favorites(store::parse_bookmarks_html(&text));let mut st=store::load_settings();st.browser_import_done=true;st.browser_import_prompt_version=store::IMPORT_PROMPT_VERSION;st.chrome_import_prompted=true;store::save_settings(&st);unsafe{if let Some(b)=browser_ptr(owner_window(hwnd)){(*b).favs=store::load_favorites();(*b).settings=store::load_settings();refresh_chrome(&mut *b);}show_dark_message(hwnd,"Favoritos — Lua Browser","Importação concluída",&format!("Favoritos HTML importados.\r\nTotal na barra: {n}, sem duplicar."),true);}}Err(e)=>show_dark_message(hwnd,"Favoritos — Lua Browser","Não consegui ler o arquivo",&format!("Não consegui ler o arquivo HTML: {e}"),false)}}}
 fn edit_favorite_ui(hwnd:HWND){unsafe{
  let sel=SendMessageW(GetDlgItem(Some(hwnd),ID_LIST).unwrap_or_default(),LB_GETCURSEL,None,None).0 as i32;if sel<0{return;}
  let Some(aux)=list_aux(hwnd)else{return};let target=(&(*aux).targets).get(sel as usize).cloned().unwrap_or_default();
@@ -4321,6 +4322,7 @@ const ID_PERM_BODY: i32 = 9105;
 struct PermissionDlgModel {
     owner: isize,
     result: Option<(bool, bool)>, // (permitir, lembrar)
+    seal: &'static str,
 }
 
 fn draw_permission_button(di: &DRAWITEMSTRUCT, primary: bool) {
@@ -4410,6 +4412,7 @@ unsafe extern "system" fn permission_dlg_proc(
             LRESULT(0)
         }
         WM_PAINT => {
+            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let pal = C_DARK;
@@ -4422,7 +4425,8 @@ unsafe extern "system" fn permission_dlg_proc(
             let seal = CreateSolidBrush(pal.accent2);
             ell(hdc, 52, 54, 26, 26, seal);
             let _ = DeleteObject(seal.into());
-            txt(hdc, "!", rr(26, 28, 52, 52), rgb(0x1B, 0x21, 0x30), 30, true, true);
+            let seal_text = if p != 0 { (*(p as *mut PermissionDlgModel)).seal } else { "!" };
+            txt(hdc, seal_text, rr(26, 28, 52, 52), rgb(0x1B, 0x21, 0x30), 30, true, true);
             // cartão do corpo
             let card = rr(28, 104, rc.right - 56, 86);
             let fill = CreateSolidBrush(pal.menu_bg);
@@ -4488,7 +4492,7 @@ pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, boo
     let host = origin.trim_start_matches("https://").trim_start_matches("http://");
     ask_dark_dialog(owner, "Permissão do site — Lua Browser", &format!("{host} quer usar {label}"),
         "Permitir só se você reconhece este site.\r\nVocê pode mudar depois em Permissões dos sites.",
-        "Lembrar para este site", true, "Bloquear", "Permitir")
+        "Lembrar para este site", true, "Bloquear", "Permitir", "!", false)
 }
 
 /// Pergunta bonita para salvar/atualizar senha. Devolve (salvar, nunca neste site).
@@ -4498,11 +4502,19 @@ pub fn ask_save_password(owner: HWND, origin: &str, username: &str, update: bool
     let heading = if update { format!("Atualizar senha de {host}?") } else { format!("Salvar senha de {host}?") };
     let body = format!("Usuário: {user}\r\nSenha: ••••••••  •  protegida pelo Windows, só neste PC.");
     ask_dark_dialog(owner, "Senhas — Lua Browser", &heading, &body,
-        "Nunca perguntar neste site", false, "Agora não", if update { "Atualizar" } else { "Salvar" })
+        "Nunca perguntar neste site", false, "Agora não", if update { "Atualizar" } else { "Salvar" }, "!", false)
+}
+
+/// Aviso escuro centralizado com um botão grande em pílula (sucesso e
+/// erros da importação, sem o MessageBox branco antigo do Windows).
+fn show_dark_message(owner: HWND, window_title: &str, heading: &str, body: &str, success: bool) {
+    let _ = ask_dark_dialog(owner, window_title, heading, body, "", false, "", "Entendi",
+        if success { "✓" } else { "!" }, true);
 }
 
 fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
-    checkbox_label: &str, checkbox_checked: bool, block_label: &str, allow_label: &str) -> (bool, bool) {
+    checkbox_label: &str, checkbox_checked: bool, block_label: &str, allow_label: &str,
+    seal: &'static str, single_button: bool) -> (bool, bool) {
     unsafe {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -4534,6 +4546,7 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
         let model = Box::into_raw(Box::new(PermissionDlgModel {
             owner: owner.0 as isize,
             result: None,
+            seal,
         }));
         let title = wide(window_title);
         let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -4561,6 +4574,7 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
         mk_update_static(dlg, heading, ID_PERM_TITLE, rr(96, 34, 416, 44), 19, true);
         mk_update_static(dlg, body, ID_PERM_BODY, rr(48, 122, 444, 52), 13, false);
         // lembrar marcado, igual ao comportamento de sempre
+        if !checkbox_label.is_empty() {
         let wv = wide(checkbox_label);
         if let Ok(cb) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -4582,11 +4596,14 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
             let f = make_font(13);
             let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
         }
-        // botões grandes em pílula, mesmo tamanho
-        for (text, id, bx) in [
-            (block_label, ID_PERM_BLOCK, 32),
-            (allow_label, ID_PERM_ALLOW, 282),
-        ] {
+        }
+        // botões grandes em pílula, mesmo tamanho; aviso simples tem um só, no centro
+        let buttons: Vec<(&str, i32, i32)> = if single_button {
+            vec![(allow_label, ID_PERM_ALLOW, 157)]
+        } else {
+            vec![(block_label, ID_PERM_BLOCK, 32), (allow_label, ID_PERM_ALLOW, 282)]
+        };
+        for (text, id, bx) in buttons {
             let wv = wide(text);
             let _ = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -4608,8 +4625,9 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
         let _ = ShowWindow(dlg, SW_SHOW);
         let _ = UpdateWindow(dlg);
         let _ = SetForegroundWindow(dlg);
-        // foco inicial no Bloquear: Enter sem querer não libera nada
-        if let Ok(btn) = GetDlgItem(Some(dlg), ID_PERM_BLOCK) {
+        // foco inicial no Bloquear: Enter sem querer não libera nada;
+        // aviso de um botão só foca no Entendi
+        if let Ok(btn) = GetDlgItem(Some(dlg), if single_button { ID_PERM_ALLOW } else { ID_PERM_BLOCK }) {
             let _ = SetFocus(Some(btn));
         }
 
@@ -5473,8 +5491,13 @@ fn main() {
         // de "perguntado" (1.5.0/1.5.1) nao bloqueia: so a escolha
         // nesta tela (importar ou Agora nao) marca a versao 2.
         {
-            let st=store::load_settings();
-            let needs_prompt=!st.browser_import_done && st.browser_import_prompt_version<5;
+            let mut st=store::load_settings();
+            let favorites_count=store::load_favorites().len();
+            if store::reconcile_import_state(&mut st,favorites_count) {
+                store::save_settings(&st);
+                if let Some(b)=browser_ptr(hwnd){(*b).settings=st.clone();}
+            }
+            let needs_prompt=store::import_prompt_needed(&st,favorites_count);
             if needs_prompt && !store::detect_import_sources().is_empty() {
                 import_browser_ui(hwnd);
             }

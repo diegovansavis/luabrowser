@@ -286,8 +286,49 @@ pub fn load_settings() -> Settings {
     s
 }
 
+pub const IMPORT_PROMPT_VERSION: u32 = 5;
+
+/// Estado de importação é monotônico: uma cópia antiga das configurações
+/// em memória (janela movida/fechada, tema, zoom) nunca pode apagar que a
+/// pessoa já importou ou já respondeu "Agora não". Sem isso, atualizar ou
+/// reabrir fazia a pergunta voltar mesmo com os favoritos já na barra.
+pub fn preserve_import_state(new: &mut Settings, old: &Settings) {
+    new.browser_import_done |= old.browser_import_done;
+    new.browser_import_prompt_version = new.browser_import_prompt_version.max(old.browser_import_prompt_version);
+    if new.browser_import_source.is_empty() {
+        new.browser_import_source = old.browser_import_source.clone();
+    }
+    new.chrome_auto_imported |= old.chrome_auto_imported;
+    new.chrome_import_prompted |= old.chrome_import_prompted;
+}
+
+/// Quem já tem favoritos na barra não recebe a pergunta automática de novo
+/// ao atualizar/reabrir (vale também para quem importou numa versão em que
+/// a marca foi sobrescrita). Importar manualmente pelo menu continua livre.
+pub fn import_prompt_needed(s: &Settings, favorites_count: usize) -> bool {
+    !s.browser_import_done
+        && s.browser_import_prompt_version < IMPORT_PROMPT_VERSION
+        && favorites_count == 0
+        && !s.chrome_auto_imported
+        && s.browser_import_source.is_empty()
+}
+
+/// Grava a marca de concluído para quem já tinha favoritos importados,
+/// para o estado ficar persistente e não depender só da contagem.
+pub fn reconcile_import_state(s: &mut Settings, favorites_count: usize) -> bool {
+    if favorites_count > 0 && !s.browser_import_done {
+        s.browser_import_done = true;
+        s.browser_import_prompt_version = s.browser_import_prompt_version.max(IMPORT_PROMPT_VERSION);
+        s.chrome_import_prompted = true;
+        return true;
+    }
+    false
+}
+
 pub fn save_settings(s: &Settings) {
     let mut c = s.clone(); c.show_favbar = true;
+    let old: Settings = read_json("settings.json");
+    preserve_import_state(&mut c, &old);
     write_json("settings.json", &c);
 }
 
@@ -779,7 +820,7 @@ pub fn import_from_source(src:&ImportSource,opt:ImportOptions)->Result<ImportRes
     if opt.favorites{let favs=source_favorites(src)?;if favs.is_empty(){return Err(format!("{} nao tem favoritos na barra para importar",src.name));}result.favorites=merge_favorites(favs);}
     if opt.history{result.history=merge_history(source_history(src));}
     if opt.search_engine{if let Some(t)=source_search_engine(src){let mut s=load_settings();s.search_engine=t;save_settings(&s);result.search_engine=true;}}
-    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=5;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
+    let mut s=load_settings();s.browser_import_done=true;s.browser_import_prompt_version=IMPORT_PROMPT_VERSION;s.browser_import_source=src.name.clone();s.chrome_auto_imported=true;s.chrome_import_prompted=true;save_settings(&s);
     Ok(result)
 }
 pub fn import_chrome_favorites()->Result<usize,String>{
@@ -884,6 +925,35 @@ mod import_tests{
         let mut lines=Vec::new();diag_candidate(&mut lines,"Google Chrome",&chrome);
         assert!(lines.iter().any(|x|x.contains("perfil conferido: Profile 4")&&x.contains("AccountBookmarks")));
         let _=fs::remove_dir_all(root);
+    }
+    #[test]fn import_state_survives_stale_settings_and_update(){
+        let mut done=Settings::default();
+        done.browser_import_done=true;done.browser_import_prompt_version=IMPORT_PROMPT_VERSION;
+        done.browser_import_source="Google Chrome".into();done.chrome_auto_imported=true;done.chrome_import_prompted=true;
+        // copia antiga em memoria salvando posicao da janela depois
+        let mut stale=Settings::default();stale.win_x=10;
+        preserve_import_state(&mut stale,&done);
+        assert!(stale.browser_import_done);
+        assert_eq!(stale.browser_import_prompt_version,IMPORT_PROMPT_VERSION);
+        assert_eq!(stale.browser_import_source,"Google Chrome");
+        assert!(!import_prompt_needed(&stale,38));
+        // "Agora nao" tambem nao volta
+        let mut declined=Settings::default();declined.browser_import_prompt_version=IMPORT_PROMPT_VERSION;
+        assert!(!import_prompt_needed(&declined,0));
+        // quem ja importou e perdeu a marca: favoritos existentes seguram a pergunta e a marca volta
+        let mut lost=Settings::default();
+        assert!(!import_prompt_needed(&lost,38));
+        assert!(reconcile_import_state(&mut lost,38));
+        assert!(lost.browser_import_done);
+        // instalacao nova sem favoritos ainda pergunta uma vez
+        assert!(import_prompt_needed(&Settings::default(),0));
+    }
+    #[test]fn reimport_same_favorites_does_not_duplicate(){
+        let fav=|t:&str,u:&str,f:&str|Favorite{title:t.into(),url:u.into(),folder:f.into()};
+        let imported=vec![fav("A","https://a.example",""),fav("B","https://b.example","Pasta")];
+        let mut merged=dedupe_favorites(imported.clone());
+        for f in imported.clone(){if !merged.iter().any(|x|x.url==f.url&&x.folder==f.folder){merged.push(f);}}
+        assert_eq!(merged.len(),2);
     }
     #[test]fn html_import(){let f=parse_bookmarks_html("<A HREF=\"https://x.example\">X</A>");assert_eq!(f[0].title,"X");}
 }
