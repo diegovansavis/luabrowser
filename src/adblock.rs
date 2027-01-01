@@ -1,5 +1,6 @@
 //! Escudo do Lua Browser: bloqueio de anuncios/rastreadores com listas abertas
-//! atualizadas pela internet (EasyList, EasyPrivacy e lista de YouTube).
+//! atualizadas pela internet (EasyList e EasyPrivacy).
+//! YouTube fica de fora de proposito: anuncio de la nao e bloqueado.
 //! Rede: regras ||host^ e curingas; cosmetico: regras dominio##seletor viram CSS.
 
 use std::collections::{HashMap, HashSet};
@@ -20,8 +21,6 @@ const LIST_URLS: &[(&str, &str)] = &[
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
     // EasyPrivacy - mesma familia, foco em rastreadores
     ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
-    // uAssets (uBlock Origin) - regras de anuncios, cobre YouTube
-    ("ubo.txt", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters-2025.txt"),
 ];
 
 #[derive(Default)]
@@ -109,53 +108,14 @@ pub fn load_off_sites() {
     }
 }
 
-/// Regras proprias do Lua Browser para endpoints de anuncio do YouTube
-/// que as listas abertas nao cobrem com regras de caminho simples.
-const YT_EXTRA: &str = "\
-||youtube.com/pagead/
-||youtube.com/pagead/viewthroughconversion
-||youtube.com/api/stats/ads
-||youtube.com/api/stats/atr
-||youtube.com/api/stats/qoe
-||youtube.com/api/stats/watchtime
-||youtube.com/api/stats/playback
-||youtube.com/api/stats/perf
-||youtube.com/api/stats/ad
-||youtube.com/api/stats/pp
-||youtube.com/api/stats/itr
-||youtube.com/api/stats/bulle
-||youtube.com/ptracking
-||youtube.com/error_204
-||youtube.com/get_endscreen
-||youtube.com/get_midroll_
-||youtube.com/annotations_invideo
-||youtube.com/api/att/get
-";
-
-/// Seletores cosmeticos proprios para anuncios do YouTube que as listas
-/// cobrem com scriptlets (##+js) que nosso motor simples nao executa.
-/// Somem do DOM: feed, lateral, Shorts e slots de anuncio.
-const YT_CSS: &str = "\
-youtube.com##ytd-ad-slot-renderer
-youtube.com##ytd-compact-promoted-video-renderer
-youtube.com##ytd-banner-promo-renderer
-youtube.com##ytd-promoted-sparkles-web-renderer
-youtube.com##ytd-promoted-video-renderer
-youtube.com##ytd-in-feed-ad-layout-renderer
-youtube.com##ytd-display-ad-renderer
-youtube.com##ytm-promoted-video-renderer
-youtube.com##ytm-promoted-sparkles-item-renderer
-youtube.com##ytm-companion-slot-renderer
-youtube.com##ytm-promo-video-renderer
-";
 
 fn ensure_builtin_lists() {
     let dir = lists_dir();
-    // listas proprias sao regeradas a cada inicio para receber regras novas
-    let p = dir.join("veloz_extra.txt");
-    let _ = std::fs::write(&p, YT_EXTRA);
-    let c = dir.join("veloz_cosmetic.txt");
-    let _ = std::fs::write(&c, YT_CSS);
+    // listas proprias antigas (YouTube) sao esvaziadas: anuncio do
+    // YouTube nao e bloqueado nem escondido pelo Lua.
+    let _ = std::fs::write(dir.join("veloz_extra.txt"), "");
+    let _ = std::fs::write(dir.join("veloz_cosmetic.txt"), "");
+    let _ = std::fs::remove_file(dir.join("ubo.txt"));
 }
 
 /// Chamado uma vez no inicio: carrega listas do disco e agenda atualizacao.
@@ -325,9 +285,21 @@ fn ordered_contains(hay: &str, needle: &str) -> bool {
     true
 }
 
+fn is_youtube_host(host: &str) -> bool {
+    let h = norm_host(host);
+    h == "youtube.com" || h.ends_with(".youtube.com")
+        || h == "youtu.be" || h.ends_with(".youtu.be")
+        || h == "youtube-nocookie.com" || h.ends_with(".youtube-nocookie.com")
+        || h == "googlevideo.com" || h.ends_with(".googlevideo.com")
+}
+
 /// Verdadeiro se a URL do recurso deve ser bloqueada.
 pub fn should_block(url: &str, page_url: &str) -> bool {
     if url.starts_with("data:") || url.starts_with("blob:") || url.starts_with("about:") {
+        return false;
+    }
+    // YouTube de fora: nem a pagina nem os recursos dele sao bloqueados
+    if is_youtube_host(&host_of(page_url)) || is_youtube_host(&host_of(url)) {
         return false;
     }
     let l = lock().lock().unwrap();
@@ -414,7 +386,7 @@ pub fn cosmetic_script() -> String {
     }
     map.push('}');
     format!(
-        "(function(){{var R={map};function go(){{var h=location.hostname.toLowerCase();var sels=[];for(var d in R){{if(h===d||h.endsWith('.'+d)||d==='*'){{sels=sels.concat(R[d]);}}}}if(!sels.length)return;var st=document.createElement('style');st.textContent=sels.map(function(s){{return s+'{{display:none!important}}';}}).join('\\n');(document.head||document.documentElement).appendChild(st);}}if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',go);}}else{{go();}}}})();",
+        "(function(){{var R={map};function go(){{var h=location.hostname.toLowerCase();if(h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtu.be'||h.endsWith('.youtu.be'))return;var sels=[];for(var d in R){{if(h===d||h.endsWith('.'+d)||d==='*'){{sels=sels.concat(R[d]);}}}}if(!sels.length)return;var st=document.createElement('style');st.textContent=sels.map(function(s){{return s+'{{display:none!important}}';}}).join('\\n');(document.head||document.documentElement).appendChild(st);}}if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',go);}}else{{go();}}}})();",
         map = map
     )
 }
@@ -422,6 +394,7 @@ pub fn cosmetic_script() -> String {
 /// CSS cosmetico para a pagina atual (se houver regras do dominio).
 pub fn cosmetic_css(page_url: &str) -> String {
     let host = host_of(page_url);
+    if is_youtube_host(&host) { return String::new(); }
     let l = lock().lock().unwrap();
     let mut sels: Vec<&String> = Vec::new();
     for (dom, list) in &l.cosmetic {
@@ -436,41 +409,9 @@ pub fn cosmetic_css(page_url: &str) -> String {
     body.join("\n")
 }
 
-/// Script injetado em toda pagina quando o escudo esta ligado.
-/// = CSS cosmetico das listas + remocao de anuncios do YouTube.
-/// O JS do YouTube se auto-guarda por hostname; custo zero fora dele.
+/// Script injetado em toda pagina quando o escudo esta ligado:
+/// so o CSS cosmetico das listas gerais (YouTube fora, sem script la).
 pub fn page_script() -> String {
-    let mut s = cosmetic_script();
-    s.push_str(YT_JS);
-    s
+    cosmetic_script()
 }
 
-/// Remove anuncios do YouTube na raiz: a decisao do pre/mid-roll chega na
-/// resposta da API (youtubei/v1/player e afins), nao numa URL bloqueavel.
-/// Este script limpa os campos de anuncio das respostas JSON (fetch e XHR)
-/// e varre o DOM dos containers de anuncio do feed/lateral/Shorts.
-/// Nao toca no player de video, login, comentarios nem no botao de pular.
-const YT_JS: &str = r#"(function(){try{var H=location.hostname||'';
-if(!/(^|\.)youtube\.com$/.test(H)&&!/(^|\.)youtu\.be$/.test(H))return;
-var ADK=['adPlacements','playerAds','adSlots','adSafetyReason','adBreakHeartbeatParams','playerLegacyDesktopYpcOffer','frameworkUpdates','playerLegacyDesktopWatchAds','adThrottling','adPreviewRenderer','playerOverlayRenderer','adSlotRenderer','adBadgeRenderer'];
-function clean(j,d){if(!j||typeof j!=='object'||d>10)return j;
-if(Array.isArray(j)){for(var i=0;i<j.length;i++)clean(j[i],d+1);return j;}
-for(var k in j){if(ADK.indexOf(k)>-1){delete j[k];continue;}clean(j[k],d+1);}
-return j;}
-function isApi(u){u=String(u||'');return u.indexOf('youtubei')>-1||/\/player(\?|$|\/)/.test(u)||u.indexOf('/browse?')>-1||u.indexOf('/next?')>-1||u.indexOf('/guide?')>-1||u.indexOf('/updated_metadata')>-1||u.indexOf('/att/get')>-1;}
-var of=window.fetch;
-if(of){window.fetch=function(){var a=arguments;var u=a[0]&&a[0].url?a[0].url:a[0];
-if(isApi(u)){return of.apply(this,a).then(function(r){try{return r.clone().text().then(function(t){try{var j=JSON.parse(t);clean(j,0);var h=new Headers(r.headers);h.delete('content-length');h.delete('content-encoding');return new Response(JSON.stringify(j),{status:r.status,statusText:r.statusText,headers:h});}catch(e){return r;}});}catch(e){return r;}});}
-return of.apply(this,a);};}
-try{var OO=XMLHttpRequest.prototype.open,OS=XMLHttpRequest.prototype.send;
-XMLHttpRequest.prototype.open=function(m,u){this.__vz_u=String(u);return OO.apply(this,arguments);};
-XMLHttpRequest.prototype.send=function(){var x=this;
-x.addEventListener('readystatechange',function(){try{if(x.readyState===4&&isApi(x.__vz_u)){var j=JSON.parse(x.responseText);clean(j,0);var s=JSON.stringify(j);Object.defineProperty(x,'response',{configurable:true,value:s});Object.defineProperty(x,'responseText',{configurable:true,value:s});}}catch(e){}});
-return OS.apply(this,arguments);};}catch(e){}
-var SEL='ytd-ad-slot-renderer,ytd-compact-promoted-video-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-in-feed-ad-layout-renderer,ytd-display-ad-layout-renderer,ytd-display-ad-renderer,ytd-statement-banner-renderer,ytm-promoted-video-renderer,ytm-promoted-sparkles-item-renderer,ytm-companion-slot-renderer,ytm-promo-video-renderer';
-var last=0;
-function sweep(){var n=Date.now();if(n-last<250)return;last=n;
-var els=document.querySelectorAll(SEL);for(var i=0;i<els.length;i++){var e=els[i];if(e&&e.parentNode)e.parentNode.removeChild(e);}}
-if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',sweep);}else{sweep();}
-try{new MutationObserver(function(){sweep();}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}
-}catch(e){}})();"#;

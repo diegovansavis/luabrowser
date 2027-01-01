@@ -16,7 +16,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE, COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE,
     COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE, COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES,
     COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, COREWEBVIEW2_BROWSING_DATA_KINDS_FILE_SYSTEMS,
-    COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB, ICoreWebView2_13, ICoreWebView2Profile2,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, ICoreWebView2_13, ICoreWebView2Profile2,
 };
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -46,6 +46,7 @@ pub const WM_VZ_UPDATE_AVAILABLE: u32 = WM_APP + 11;
 pub const WM_VZ_UPDATE_PROGRESS: u32 = WM_APP + 12;
 pub const WM_VZ_UPDATE_ERROR: u32 = WM_APP + 13;
 pub const WM_VZ_FAVCTX: u32 = WM_APP + 14;
+pub const WM_VZ_FULLSCREEN: u32 = WM_APP + 15;
 
 const TAB_H: i32 = 46;
 const TOOL_H: i32 = 58;
@@ -262,6 +263,9 @@ pub fn compute_layout(hwnd: HWND, b: &Browser) -> Layout {
     let mut rc = RECT::default();
     unsafe { let _ = GetClientRect(hwnd, &mut rc); }
     let w = rc.right - rc.left;
+    if fullscreen_active() {
+        return Layout { tabs: vec![], btns: vec![], favs: vec![], fav_overflow_from: None, edit: RECT::default(), omni: RECT::default(), chrome_h: 0, content: RECT { left: 0, top: 0, right: w, bottom: rc.bottom - rc.top } };
+    }
     let mut l = Layout { tabs: vec![], btns: vec![], favs: vec![], fav_overflow_from: None, edit: RECT::default(), omni: RECT::default(), chrome_h: 0, content: RECT::default() };
 
     // ---- faixa de abas: pilulas com respiro, largura pelo titulo.
@@ -874,6 +878,17 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         let _ = SetViewportOrgEx(mem_hdc, -paint.left, -paint.top, None);
         let hdc = mem_hdc;
         let l = compute_layout(hwnd, b);
+        if fullscreen_active() {
+            let bg = CreateSolidBrush(rgb(0, 0, 0));
+            let _ = FillRect(hdc, &client_rc, bg);
+            let _ = DeleteObject(bg.into());
+            let _ = BitBlt(screen_hdc, paint.left, paint.top, pw, ph, Some(mem_hdc), paint.left, paint.top, SRCCOPY);
+            let _ = SelectObject(mem_hdc, mem_old);
+            let _ = DeleteObject(mem_bmp.into());
+            let _ = DeleteDC(mem_hdc);
+            let _ = EndPaint(hwnd, &ps);
+            return;
+        }
         let priv_ = b.active_tab().map(|t| t.private).unwrap_or(false);
         let pal = chrome_theme(priv_);
         let hov = hover_code();
@@ -1197,7 +1212,13 @@ pub fn refresh_chrome(b: &mut Browser) {
         }
         // barra de endereco mostra a url (so quando nao esta em edicao)
         layout_controls(b.hwnd);
+        if fullscreen_active() {
+            hide_suggestions(b.hwnd);
+            if let Ok(e) = GetDlgItem(Some(b.hwnd), ID_EDIT) { let _ = ShowWindow(e, SW_HIDE); }
+            return;
+        }
         if let Ok(e) = GetDlgItem(Some(b.hwnd), ID_EDIT) {
+            let _ = ShowWindow(e, SW_SHOW);
             // Endereco completo sempre sincronizado, inclusive SPA (YouTube):
             // so nao sobrescreve enquanto a pessoa esta digitando de verdade.
             if !edit_dirty() {
@@ -2907,12 +2928,78 @@ fn activate_selected(hwnd: HWND) {
 }
 
 
-fn toggle_fullscreen(hwnd:HWND){unsafe{
- static mut SAVED: Option<(i32,RECT)> = None;
- let style=GetWindowLongPtrW(hwnd,GWL_STYLE) as i32;
- if let Some((old,rc))=(*std::ptr::addr_of_mut!(SAVED)).take(){SetWindowLongPtrW(hwnd,GWL_STYLE,old as isize);let _=SetWindowPos(hwnd,None,rc.left,rc.top,rc.right-rc.left,rc.bottom-rc.top,SWP_NOZORDER|SWP_FRAMECHANGED);}
- else {let mut rc=RECT::default();let _=GetWindowRect(hwnd,&mut rc);*std::ptr::addr_of_mut!(SAVED)=Some((style,rc));SetWindowLongPtrW(hwnd,GWL_STYLE,(style & !(WS_CAPTION.0 as i32|WS_THICKFRAME.0 as i32)) as isize);let mut wa=RECT::default();let _=SystemParametersInfoW(SPI_GETWORKAREA,0,Some(&mut wa as *mut RECT as *mut core::ffi::c_void),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));let _=SetWindowPos(hwnd,Some(HWND_TOP),wa.left,wa.top,wa.right-wa.left,wa.bottom-wa.top,SWP_FRAMECHANGED);}
-}}
+thread_local! {
+    static FS_SAVED: std::cell::RefCell<Option<(isize, isize, RECT, bool)>> = const { std::cell::RefCell::new(None) };
+    static FS_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FS_FROM_VIDEO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn fullscreen_active() -> bool { FS_ACTIVE.with(|v| v.get()) }
+pub fn fullscreen_from_video() -> bool { FS_FROM_VIDEO.with(|v| v.get()) }
+
+fn set_fullscreen(hwnd: HWND, on: bool, from_video: bool) {
+    unsafe {
+        if on == fullscreen_active() {
+            if on && from_video { FS_FROM_VIDEO.with(|v| v.set(true)); }
+            return;
+        }
+        if on {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rc);
+            let maximized = IsZoomed(hwnd).as_bool();
+            FS_SAVED.with(|v| *v.borrow_mut() = Some((style, exstyle, rc, maximized)));
+            FS_ACTIVE.with(|v| v.set(true));
+            FS_FROM_VIDEO.with(|v| v.set(from_video));
+            close_open_menu();
+            hide_suggestions(hwnd);
+            hide_find(hwnd);
+            for id in [ID_EDIT, ID_FINDEDIT, ID_FINDPREV, ID_FINDNEXT, ID_FINDCLOSE, ID_FINDCOUNT] {
+                if let Ok(c) = GetDlgItem(Some(hwnd), id) { let _ = ShowWindow(c, SW_HIDE); }
+            }
+            // janela sem moldura cobrindo o monitor inteiro (inclusive
+            // onde fica a barra de tarefas): tela cheia de verdade
+            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & !(WS_EX_DLGMODALFRAME.0 as isize));
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let r = if GetMonitorInfoW(mon, &mut mi).as_bool() { mi.rcMonitor } else { rc };
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        } else {
+            FS_ACTIVE.with(|v| v.set(false));
+            FS_FROM_VIDEO.with(|v| v.set(false));
+            if let Some((style, exstyle, rc, maximized)) = FS_SAVED.with(|v| v.borrow_mut().take()) {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle);
+                let _ = SetWindowPos(hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                if maximized { let _ = ShowWindow(hwnd, SW_MAXIMIZE); }
+            }
+            if let Ok(e) = GetDlgItem(Some(hwnd), ID_EDIT) { let _ = ShowWindow(e, SW_SHOW); }
+        }
+        // conteudo ocupa a janela inteira (ou volta para baixo do chrome)
+        if let Some(b) = browser_ptr(hwnd) {
+            let r = (*b).content_rect();
+            for t in &(*b).tabs {
+                if let Some(c) = &t.controller { let _ = c.SetBounds(r); }
+            }
+            if on {
+                if let Some(t) = (*b).active_tab() {
+                    if let Some(c) = &t.controller {
+                        let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                    }
+                }
+            }
+            refresh_chrome(&mut *b);
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+fn toggle_fullscreen(hwnd: HWND) {
+    // F11 alterna a tela cheia do navegador; se quem mandou foi o video,
+    // F11 tambem sai (o Esc do video e tratado pelo proprio WebView2)
+    set_fullscreen(hwnd, !fullscreen_active(), false);
+}
 fn share_active(hwnd:HWND,b:&mut Browser){let url=b.active_tab().map(|t|t.url.clone()).unwrap_or_default();if url.is_empty(){return;}unsafe{
  use windows::Win32::System::DataExchange::{OpenClipboard,CloseClipboard,EmptyClipboard,SetClipboardData};
  use windows::Win32::System::Memory::{GlobalAlloc,GlobalLock,GlobalUnlock,GMEM_MOVEABLE};
@@ -3653,7 +3740,12 @@ fn layout_controls(hwnd: HWND) {
     unsafe {
         let Some(b) = browser_ptr(hwnd).map(|p| &*p) else { return };
         let l = compute_layout(hwnd, b);
+        if fullscreen_active() {
+            if let Ok(e) = GetDlgItem(Some(hwnd), ID_EDIT) { let _ = ShowWindow(e, SW_HIDE); }
+            return;
+        }
         if let Ok(e) = GetDlgItem(Some(hwnd), ID_EDIT) {
+            let _ = ShowWindow(e, SW_SHOW);
             let w = l.edit.right - l.edit.left;
             let h = l.edit.bottom - l.edit.top;
             let _ = SetWindowPos(e, None, l.edit.left, l.edit.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -4536,6 +4628,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = (wp.0 & 0xFFFF) as u16;
             if vk == VK_F11.0 { toggle_fullscreen(hwnd); return LRESULT(0); }
+            if vk == VK_ESCAPE.0 && fullscreen_active() && !fullscreen_from_video() { set_fullscreen(hwnd, false, false); return LRESULT(0); }
             if let Some(p) = browser_ptr(hwnd) {
                 let mut mods = 0u8;
                 if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
@@ -4550,6 +4643,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // DefWindowProc para gerar SC_CLOSE/SC_KEYMENU — engolir aqui
             // era o que impedia o Alt+F4 de fechar a janela
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_VZ_FULLSCREEN => {
+            // 1 = video entrou, 0 = video saiu, 2 = F11, 3 = Esc do navegador
+            match wp.0 {
+                1 => set_fullscreen(hwnd, true, true),
+                0 => { if fullscreen_from_video() { set_fullscreen(hwnd, false, false); } }
+                2 => toggle_fullscreen(hwnd),
+                3 => { if fullscreen_active() && !fullscreen_from_video() { set_fullscreen(hwnd, false, false); } }
+                _ => {}
+            }
+            LRESULT(0)
         }
         WM_VZ_HOTKEY => {
             // veio do AcceleratorKeyPressed do WebView2 (foco dentro da pagina)
@@ -4592,13 +4696,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             unsafe {
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-                    (*mmi).ptMaxPosition = POINT { x: mi.rcWork.left - mi.rcMonitor.left, y: mi.rcWork.top - mi.rcMonitor.top };
-                    (*mmi).ptMaxSize = POINT { x: mi.rcWork.right - mi.rcWork.left, y: mi.rcWork.bottom - mi.rcWork.top };
+                    if fullscreen_active() {
+                        (*mmi).ptMaxPosition = POINT { x: 0, y: 0 };
+                        (*mmi).ptMaxSize = POINT { x: mi.rcMonitor.right - mi.rcMonitor.left, y: mi.rcMonitor.bottom - mi.rcMonitor.top };
+                        (*mmi).ptMaxTrackSize = (*mmi).ptMaxSize;
+                    } else {
+                        (*mmi).ptMaxPosition = POINT { x: mi.rcWork.left - mi.rcMonitor.left, y: mi.rcWork.top - mi.rcMonitor.top };
+                        (*mmi).ptMaxSize = POINT { x: mi.rcWork.right - mi.rcWork.left, y: mi.rcWork.bottom - mi.rcWork.top };
+                    }
                 }
             }
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
+            if fullscreen_active() { return LRESULT(0); }
             // lembra tamanho e posicao ao fechar/mover.
             // GetWindowPlacement devolve a posicao normal em coordenadas
             // de tela — nunca converter com ScreenToClient (o retangulo da

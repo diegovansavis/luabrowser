@@ -7,7 +7,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
-    ContentLoadingEventHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
     CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CoreWebView2EnvironmentOptions,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
@@ -105,7 +105,9 @@ fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Enviro
         // A Chrome Web Store nao instala direto no WebView2 e popup de
         // extensao nao tem onde aparecer: limite real do motor.
         opts.set_are_browser_extensions_enabled(true);
-        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection".into());
+        // aceleracao de hardware ligada de verdade (GPU): rasterizacao e
+        // composicao na placa de video, sem desligar nada de video.
+        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection --enable-gpu-rasterization --enable-zero-copy --enable-hardware-overlays".into());
         let lang=store::load_settings().language; if !lang.is_empty(){opts.set_language(lang);}
     }
     let opts_com: ICoreWebView2EnvironmentOptions = opts.into();
@@ -299,6 +301,18 @@ impl Browser {
                             let _ = PostMessageW(Some(hwnd2), WM_CLOSE, WPARAM(0), LPARAM(0));
                             return Ok(());
                         }
+                        if vk16 == VK_F11.0 as u16 {
+                            let _ = a.SetHandled(true);
+                            let _ = PostMessageW(Some(hwnd2), crate::WM_VZ_FULLSCREEN, WPARAM(2), LPARAM(0));
+                            return Ok(());
+                        }
+                        if vk16 == VK_ESCAPE.0 as u16 && crate::fullscreen_active() && !crate::fullscreen_from_video() {
+                            // Esc sai da tela cheia do navegador (F11). Na tela
+                            // cheia do video quem sai e o proprio WebView2.
+                            let _ = a.SetHandled(true);
+                            let _ = PostMessageW(Some(hwnd2), crate::WM_VZ_FULLSCREEN, WPARAM(3), LPARAM(0));
+                            return Ok(());
+                        }
                         if !ctrl { return Ok(()); }
                         let ours = matches!(vk16,
                             x if x == VK_T.0 as u16 || x == VK_W.0 as u16 || x == VK_L.0 as u16
@@ -350,8 +364,8 @@ impl Browser {
             let _ = unsafe { ctl.SetZoomFactor(z0) };
         }
 
-        // escudo: CSS cosmetico das listas + script anti-anuncio do YouTube
-        // (limpa campos de ads das respostas da API e varre o DOM)
+        // escudo: CSS cosmetico das listas gerais. YouTube fica de fora:
+        // anuncio de la nao e bloqueado nem escondido.
         let css = if self.settings.adblock { adblock::page_script() } else { String::new() };
         if !css.is_empty() {
             let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
@@ -675,6 +689,28 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
         std::mem::forget(h);
     }
 
+    // ContainsFullScreenElementChanged -> video em tela cheia de verdade:
+    // a janela cobre o monitor inteiro e o topo/favoritos somem; ao sair
+    // (Esc ou botao do player) tudo volta como estava.
+    {
+        let h = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |wv: Option<ICoreWebView2>, _a: Option<IUnknown>| {
+            let b = unsafe { &mut *(bptr as *mut Browser) };
+            let is_active = b.active_tab().map(|t| t.id) == Some(id);
+            if is_active {
+                if let Some(w) = &wv {
+                    let mut full = BOOL(0);
+                    if unsafe { w.ContainsFullScreenElement(&mut full) }.is_ok() {
+                        let _ = unsafe { PostMessageW(Some(b.hwnd), crate::WM_VZ_FULLSCREEN, WPARAM(if full.as_bool() { 1 } else { 0 }), LPARAM(0)) };
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut tok = reg_token();
+        let _ = unsafe { webview.add_ContainsFullScreenElementChanged(&h, &mut tok) };
+        std::mem::forget(h);
+    }
+
     // NewWindowRequested -> nova aba (ou bloqueia popup)
     {
         let h = NewWindowRequestedEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
@@ -921,7 +957,11 @@ fn wire_adblock(webview: &ICoreWebView2, id: usize, bptr: usize) {
                         if let Some(resp) = adblock::empty_response(&b.env) {
                             let _ = unsafe { a.SetResponse(&resp) };
                             adblock::record_block(id);
-                            crate::refresh_chrome(b);
+                            // redesenhar o topo a cada bloqueio travava pagina
+                            // pesada: atualiza o contador so de vez em quando
+                            if adblock::blocked_count(id) % 25 == 0 {
+                                crate::refresh_chrome(b);
+                            }
                         }
                     }
                 }
