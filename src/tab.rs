@@ -115,9 +115,11 @@ fn make_env(udf: &std::path::Path, tracking: bool) -> Result<ICoreWebView2Enviro
         // A Chrome Web Store nao instala direto no WebView2 e popup de
         // extensao nao tem onde aparecer: limite real do motor.
         opts.set_are_browser_extensions_enabled(true);
-        // aceleracao de hardware ligada de verdade (GPU): rasterizacao e
-        // composicao na placa de video, sem desligar nada de video.
-        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection --enable-gpu-rasterization --enable-zero-copy --enable-hardware-overlays".into());
+        // GPU ligada com VSync do compositor na taxa da tela: sem
+        // --disable-gpu-vsync/--disable-frame-rate-limit e sem overlays
+        // de hardware/zero-copy, caminho que rasgava a imagem do video
+        // (tearing) em alguns drivers. Rasterizacao continua na placa.
+        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection --enable-gpu-rasterization --use-angle=d3d11".into());
         let lang=store::load_settings().language; if !lang.is_empty(){opts.set_language(lang);}
     }
     let opts_com: ICoreWebView2EnvironmentOptions = opts.into();
