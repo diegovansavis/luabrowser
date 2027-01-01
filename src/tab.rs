@@ -1188,11 +1188,12 @@ fn wire_permissions(webview:&ICoreWebView2,hwnd:HWND){
   let Some(a)=args else{return Ok(())};unsafe{
    let mut uri=PWSTR::null();let _=a.Uri(&mut uri);let url=take_pwstr(uri);let origin=origin_of(&url);
    let mut kind=COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;let _=a.PermissionKind(&mut kind);
-   let name=match kind{COREWEBVIEW2_PERMISSION_KIND_MICROPHONE=>"microfone",COREWEBVIEW2_PERMISSION_KIND_CAMERA=>"camera",COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION=>"localizacao",COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS=>"notificacoes",COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ=>"ler area de transferencia",_=>"permissao"};
+   // chave guardada continua a mesma de sempre; rótulo é só exibição
+   let (name,label)=match kind{COREWEBVIEW2_PERMISSION_KIND_MICROPHONE=>("microfone","o microfone"),COREWEBVIEW2_PERMISSION_KIND_CAMERA=>("camera","a câmera"),COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION=>("localizacao","sua localização"),COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS=>("notificacoes","notificações"),COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ=>("ler area de transferencia","ler a área de transferência"),_=>("permissao","uma permissão")};
    let allow=match store::permission_for(&origin,name){Some(v)=>v,None=>{
-     let msg=wide(&format!("O site {origin} pede permissao: {name}.\n\nPermitir e lembrar para este site?"));
-     let r=windows::Win32::UI::WindowsAndMessaging::MessageBoxW(Some(hwnd),PCWSTR(msg.as_ptr()),windows::core::w!("Permissao do site"),windows::Win32::UI::WindowsAndMessaging::MB_YESNO|windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION).0;
-     let v=r==windows::Win32::UI::WindowsAndMessaging::IDYES.0 as i32;store::save_permission(&origin,name,v);v}};
+     let (v,remember)=crate::ask_site_permission(hwnd,&origin,label);
+     if remember{store::save_permission(&origin,name,v);}
+     v}};
    let _=a.SetState(if allow{COREWEBVIEW2_PERMISSION_STATE_ALLOW}else{COREWEBVIEW2_PERMISSION_STATE_DENY});
   }Ok(())
  }));

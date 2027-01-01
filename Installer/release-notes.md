@@ -1,5 +1,5 @@
-1. Botão direito num favorito abre as opções: abrir, abrir em nova aba, editar nome/pasta, copiar link e remover favorito — na barra, na continuação da flechinha e no gerenciador de favoritos.
-2. Remover apaga só aquele favorito: dá para tirar o Google adicionado sem apagar os outros.
-3. Flechinha da continuação dos favoritos sempre visível no final da barra quando não cabe tudo: clicou abre, clicou de novo fecha.
-4. Ícones de sites que ainda faltavam: o Lua procura por mais caminhos do site, pela variante com www e pelo melhor ícone declarado na página, reconhecendo sozinho.
-5. Sem tremida ao passar o mouse, ícones lisos, favoritos importados e conta Lua continuam do mesmo jeito.
+1. Ícones dos favoritos reconhecendo sozinhos a fundo: o Lua lê a página real do favorito, os ícones declarados nela, a pasta base do site e os ícones do manifesto, seguindo os redirecionamentos até o endereço final.
+2. Aceita PNG, ICO, JPG, GIF, WebP e SVG, além dos caminhos padrão do site e da variante com e sem www, sem mandar seus favoritos para serviço de terceiros.
+3. Cache de ícones limpo e renovado: ícone genérico ou borrado guardado antes não fica preso, e site sem ícone hoje é tentado de novo depois, sem travar a barra.
+4. Janela de permissão de site nova: escura, no centro, botões grandes em pílula Permitir e Bloquear, com lembrar para o site marcado.
+5. Barra de favoritos, flechinha da continuação, menu do botão direito, conta Lua e interface continuam do mesmo jeito, sem tremida ao passar o mouse.

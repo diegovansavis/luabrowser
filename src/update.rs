@@ -217,7 +217,39 @@ fn close3(
     }
 }
 
-fn get_bytes(url: &str, extra_headers: Option<&str>, max: usize) -> Result<Vec<u8>, String> {
+pub struct HttpResponse {
+    pub status: u32,
+    pub location: Option<String>,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+fn query_header(h: *mut core::ffi::c_void, query: u32) -> Option<String> {
+    unsafe {
+        let mut buf = vec![0u16; 8192];
+        let mut sz = (buf.len() * 2) as u32;
+        WinHttpQueryHeaders(
+            h,
+            query,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr().cast()),
+            &mut sz,
+            std::ptr::null_mut(),
+        )
+        .ok()?;
+        let len = (sz as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]);
+        let text = text.trim_end_matches('\0').trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+fn get_response(
+    url: &str,
+    extra_headers: Option<&str>,
+    max: usize,
+    follow_redirects: bool,
+) -> Result<HttpResponse, String> {
     let session = http_session();
     if session.is_null() {
         return Err("WinHttpOpen".into());
@@ -228,6 +260,19 @@ fn get_bytes(url: &str, extra_headers: Option<&str>, max: usize) -> Result<Vec<u
             let _ = WinHttpCloseHandle(session);
         }
         return Err("WinHttpOpenRequest".into());
+    }
+    if !follow_redirects {
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        unsafe {
+            let _ = WinHttpSetOption(
+                Some(h),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(std::slice::from_raw_parts(
+                    (&policy as *const u32).cast::<u8>(),
+                    std::mem::size_of::<u32>(),
+                )),
+            );
+        }
     }
     let hdrs = extra_headers.map(wide_local);
     let hdr_slice: Option<&[u16]> = hdrs.as_deref().map(|v| &v[..v.len() - 1]);
@@ -240,7 +285,9 @@ fn get_bytes(url: &str, extra_headers: Option<&str>, max: usize) -> Result<Vec<u
         return Err(e.to_string());
     }
     let status = status_code(h);
-    if !(200..300).contains(&status) {
+    let location = query_header(h, WINHTTP_QUERY_LOCATION);
+    let content_type = query_header(h, WINHTTP_QUERY_CONTENT_TYPE);
+    if follow_redirects && !(200..300).contains(&status) {
         close3(h, conn, session);
         return Err(format!("HTTP {status}"));
     }
@@ -279,7 +326,17 @@ fn get_bytes(url: &str, extra_headers: Option<&str>, max: usize) -> Result<Vec<u
     if let Some(e) = read_err {
         return Err(e);
     }
-    Ok(out)
+    Ok(HttpResponse { status, location, content_type, body: out })
+}
+
+fn get_bytes(url: &str, extra_headers: Option<&str>, max: usize) -> Result<Vec<u8>, String> {
+    Ok(get_response(url, extra_headers, max, true)?.body)
+}
+
+/// GET sem seguir redirect: quem chama resolve `Location` contra a URL
+/// atual e sabe a URL final (favicon declarado relativo, base href etc.).
+pub fn http_get_response(url: &str, headers: &str, max: usize) -> Result<HttpResponse, String> {
+    get_response(url, Some(headers), max, false)
 }
 
 fn download_verified_file(

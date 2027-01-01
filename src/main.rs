@@ -4182,6 +4182,330 @@ fn show_update_dialog(owner: HWND) {
     }
 }
 
+
+// ------------------------------------------------- permissão de site
+// Janela própria escura, centralizada e em pílula (antes era o
+// MessageBox branco antigo Sim/Não do Windows).
+
+const ID_PERM_ALLOW: i32 = 9101;
+const ID_PERM_BLOCK: i32 = 9102;
+const ID_PERM_REMEMBER: i32 = 9103;
+const ID_PERM_TITLE: i32 = 9104;
+const ID_PERM_BODY: i32 = 9105;
+
+struct PermissionDlgModel {
+    owner: isize,
+    result: Option<(bool, bool)>, // (permitir, lembrar)
+}
+
+fn draw_permission_button(di: &DRAWITEMSTRUCT, primary: bool) {
+    unsafe {
+        let pal = C_DARK;
+        let mut rc = RECT::default();
+        let _ = GetClientRect(di.hwndItem, &mut rc);
+        let bg = CreateSolidBrush(pal.chrome);
+        let _ = FillRect(di.hDC, &rc, bg);
+        let _ = DeleteObject(bg.into());
+        let pressed = (di.itemState.0 & ODS_SELECTED.0) != 0;
+        let color = if primary {
+            if pressed { rgb(0x15, 0x5C, 0xB8) } else { rgb(0x1A, 0x6F, 0xD6) }
+        } else if pressed {
+            pal.hover
+        } else {
+            pal.field
+        };
+        let brush = CreateSolidBrush(color);
+        round_fill(di.hDC, rc, rc.bottom - rc.top, brush);
+        let _ = DeleteObject(brush.into());
+        if !primary {
+            let pen = pen_c(pal.field_brd, 1);
+            let hollow = GetStockObject(HOLLOW_BRUSH);
+            round_stroke(di.hDC, rc, rc.bottom - rc.top, HBRUSH(hollow.0), pen);
+            let _ = DeleteObject(pen.into());
+        }
+        if (di.itemState.0 & ODS_FOCUS.0) != 0 {
+            let pen = pen_c(pal.accent2, 2);
+            let hollow = GetStockObject(HOLLOW_BRUSH);
+            round_stroke(
+                di.hDC,
+                rr(rc.left + 2, rc.top + 2, rc.right - rc.left - 4, rc.bottom - rc.top - 4),
+                rc.bottom - rc.top - 4,
+                HBRUSH(hollow.0),
+                pen,
+            );
+            let _ = DeleteObject(pen.into());
+        }
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(di.hwndItem, &mut buf);
+        let label = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        txt(
+            di.hDC,
+            &label,
+            rc,
+            if primary { rgb(0xFF, 0xFF, 0xFF) } else { pal.text },
+            15,
+            true,
+            true,
+        );
+    }
+}
+
+unsafe fn finish_permission(hwnd: HWND, allow: bool) {
+    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if p != 0 {
+        let model = &mut *(p as *mut PermissionDlgModel);
+        if model.result.is_none() {
+            let remember = GetDlgItem(Some(hwnd), ID_PERM_REMEMBER)
+                .map(|c| SendMessageW(c, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize)
+                .unwrap_or(true);
+            model.result = Some((allow, remember));
+        }
+    }
+    let _ = DestroyWindow(hwnd);
+}
+
+unsafe extern "system" fn permission_dlg_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let cs = lp.0 as *const CREATESTRUCTW;
+            let model = (*cs).lpCreateParams as *mut PermissionDlgModel;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, model as isize);
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let pal = C_DARK;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let bg = CreateSolidBrush(pal.chrome);
+            let _ = FillRect(hdc, &rc, bg);
+            let _ = DeleteObject(bg.into());
+            // selo redondo dourado com exclamação
+            let seal = CreateSolidBrush(pal.accent2);
+            ell(hdc, 52, 54, 26, 26, seal);
+            let _ = DeleteObject(seal.into());
+            txt(hdc, "!", rr(26, 28, 52, 52), rgb(0x1B, 0x21, 0x30), 30, true, true);
+            // cartão do corpo
+            let card = rr(28, 104, rc.right - 56, 86);
+            let fill = CreateSolidBrush(pal.menu_bg);
+            let pen = pen_c(pal.menu_line, 1);
+            round_stroke(hdc, card, 18, fill, pen);
+            let _ = DeleteObject(fill.into());
+            let _ = DeleteObject(pen.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let hdc = HDC(wp.0 as *mut core::ffi::c_void);
+            let id = GetDlgCtrlID(HWND(lp.0 as *mut core::ffi::c_void));
+            let pal = C_DARK;
+            let _ = SetTextColor(
+                hdc,
+                if id == ID_PERM_BODY || id == ID_PERM_REMEMBER {
+                    pal.text_dim
+                } else {
+                    pal.text
+                },
+            );
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            LRESULT(GetStockObject(HOLLOW_BRUSH).0 as isize)
+        }
+        WM_DRAWITEM => {
+            let di = &*(lp.0 as *const DRAWITEMSTRUCT);
+            draw_permission_button(di, di.CtlID as i32 == ID_PERM_ALLOW);
+            LRESULT(1)
+        }
+        WM_COMMAND => {
+            match (wp.0 & 0xffff) as i32 {
+                ID_PERM_ALLOW => finish_permission(hwnd, true),
+                ID_PERM_BLOCK => finish_permission(hwnd, false),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        // fechar no X ou Esc bloqueia (nunca libera por engano)
+        WM_CLOSE => {
+            finish_permission(hwnd, false);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if p != 0 {
+                let owner = HWND((*(p as *mut PermissionDlgModel)).owner as *mut core::ffi::c_void);
+                if !owner.is_invalid() && IsWindow(Some(owner)).as_bool() {
+                    let _ = EnableWindow(owner, true);
+                    let _ = SetForegroundWindow(owner);
+                }
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// Pergunta de permissão do site, modal e escura. Devolve
+/// (permitir, lembrar). Se a janela não abrir, bloqueia por segurança.
+pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, bool) {
+    unsafe {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let _ = RegisterClassExW(&WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(permission_dlg_proc),
+                hInstance: HINSTANCE(hinst.0),
+                hIcon: LoadIconW(Some(hinst.into()), PCWSTR(1usize as *const u16))
+                    .unwrap_or_default(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hbrBackground: CreateSolidBrush(C_DARK.chrome),
+                lpszClassName: w!("LuaPermission"),
+                ..Default::default()
+            });
+        });
+
+        let (dw, dh) = (540, 330);
+        let (x, y) = centered_rect(owner, dw, dh);
+        let model = Box::into_raw(Box::new(PermissionDlgModel {
+            owner: owner.0 as isize,
+            result: None,
+        }));
+        let title = wide("Permissão do site — Lua Browser");
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let dlg = match CreateWindowExW(
+            WINDOW_EX_STYLE(WS_EX_DLGMODALFRAME.0),
+            w!("LuaPermission"),
+            PCWSTR(title.as_ptr()),
+            WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0),
+            x,
+            y,
+            dw,
+            dh,
+            Some(owner),
+            None,
+            Some(HINSTANCE(hinst.0)),
+            Some(model as *const core::ffi::c_void),
+        ) {
+            Ok(d) => d,
+            Err(_) => {
+                drop(Box::from_raw(model));
+                return (false, false);
+            }
+        };
+
+        let host = origin
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        mk_update_static(
+            dlg,
+            &format!("{host} quer usar {label}"),
+            ID_PERM_TITLE,
+            rr(96, 34, 416, 44),
+            19,
+            true,
+        );
+        mk_update_static(
+            dlg,
+            "Permitir só se você reconhece este site.\r\nVocê pode mudar depois em Permissões dos sites.",
+            ID_PERM_BODY,
+            rr(48, 122, 444, 52),
+            13,
+            false,
+        );
+        // lembrar marcado, igual ao comportamento de sempre
+        let wv = wide("Lembrar para este site");
+        if let Ok(cb) = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            PCWSTR(wv.as_ptr()),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32),
+            32,
+            204,
+            300,
+            28,
+            Some(dlg),
+            Some(HMENU(ID_PERM_REMEMBER as usize as *mut core::ffi::c_void)),
+            None,
+            None,
+        ) {
+            let _ = SendMessageW(
+                cb,
+                BM_SETCHECK,
+                Some(WPARAM(BST_CHECKED.0 as usize)),
+                None,
+            );
+            let f = make_font(13);
+            let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+        }
+        // botões grandes em pílula, mesmo tamanho
+        for (text, id, bx) in [
+            ("Bloquear", ID_PERM_BLOCK, 32),
+            ("Permitir", ID_PERM_ALLOW, 282),
+        ] {
+            let wv = wide(text);
+            let _ = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("BUTTON"),
+                PCWSTR(wv.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW as u32),
+                bx,
+                248,
+                226,
+                50,
+                Some(dlg),
+                Some(HMENU(id as usize as *mut core::ffi::c_void)),
+                None,
+                None,
+            );
+        }
+
+        let _ = EnableWindow(owner, false);
+        let _ = ShowWindow(dlg, SW_SHOW);
+        let _ = UpdateWindow(dlg);
+        let _ = SetForegroundWindow(dlg);
+        // foco inicial no Bloquear: Enter sem querer não libera nada
+        if let Ok(btn) = GetDlgItem(Some(dlg), ID_PERM_BLOCK) {
+            let _ = SetFocus(Some(btn));
+        }
+
+        // laço modal próprio: a resposta precisa voltar para o WebView2
+        let mut msg = MSG::default();
+        while IsWindow(Some(dlg)).as_bool() {
+            let got = GetMessageW(&mut msg, None, 0, 0);
+            if got.0 == 0 {
+                // WM_QUIT: devolve para a fila e bloqueia
+                PostQuitMessage(msg.wParam.0 as i32);
+                break;
+            }
+            if got.0 < 0 {
+                break;
+            }
+            if !IsDialogMessageW(dlg, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let result = (*model).result.unwrap_or((false, false));
+        drop(Box::from_raw(model));
+        result
+    }
+}
+
+
 // ---------------------------------------------------------------- wnd proc
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
