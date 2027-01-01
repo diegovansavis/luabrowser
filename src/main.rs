@@ -29,7 +29,7 @@ use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHChangeNotify, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHChangeNotify, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, ShellLink, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
 /// Identidade única do aplicativo no Windows: processo, atalho do Menu
 /// Iniciar, área de trabalho, ícone fixado e instalador usam o mesmo
@@ -3709,7 +3709,16 @@ pub fn register_default_browser_candidate() {
     reg_set_string(&format!("{base}\\Capabilities\\URLAssociations"), "https", "LuaBrowserHTML");
     reg_set_string(&format!("{base}\\Capabilities\\FileAssociations"), ".htm", "LuaBrowserHTML");
     reg_set_string(&format!("{base}\\Capabilities\\FileAssociations"), ".html", "LuaBrowserHTML");
+    reg_set_string(&format!("{base}\\Capabilities\\FileAssociations"), ".shtml", "LuaBrowserHTML");
+    reg_set_string(&format!("{base}\\Capabilities\\FileAssociations"), ".xhtml", "LuaBrowserHTML");
+    // Sem esta chave o Windows nao reconhece o candidato como navegador
+    // (StartMenuInternet) na tela de Aplicativos padrao.
+    reg_set_string(&format!("{base}\\Capabilities\\StartMenu"), "StartMenuInternet", "LuaBrowser");
+    reg_set_string(&format!("{base}\\InstallInfo"), "ReinstallCommand", &format!("\"{exe_s}\""));
+    reg_set_string(&format!("{base}\\InstallInfo"), "HideIconsCommand", &format!("\"{exe_s}\""));
+    reg_set_string(&format!("{base}\\InstallInfo"), "ShowIconsCommand", &format!("\"{exe_s}\""));
     reg_set_string("Software\\RegisteredApplications", "LuaBrowser", &format!("{base}\\Capabilities"));
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
 }
 
 pub fn is_default_browser() -> bool {
@@ -3718,10 +3727,39 @@ pub fn is_default_browser() -> bool {
 
 pub fn open_default_browser_settings() {
     register_default_browser_candidate();
-    // tela oficial do Windows, ja filtrada no Lua Browser quando suportado
-    let _ = std::process::Command::new("explorer")
-        .arg("ms-settings:defaultapps?registeredAppUser=LuaBrowser")
-        .spawn();
+    // Tela oficial do Windows, ja filtrada no Lua Browser. O endereco
+    // ms-settings: precisa ser aberto pelo Shell (ShellExecuteW), igual
+    // a um link: entregar esse texto ao explorer.exe como argumento faz
+    // o Explorer abrir a pasta Documentos, que foi o erro visto no video.
+    let verb = wide("open");
+    for uri in [
+        "ms-settings:defaultapps?registeredAppUser=LuaBrowser",
+        "ms-settings:defaultapps",
+    ] {
+        let uri_w = wide(uri);
+        let result = unsafe {
+            ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(uri_w.as_ptr()),
+                PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        };
+        if result.0 as isize > 32 {
+            return;
+        }
+        log_error(&format!("abrir Aplicativos padrao falhou ({uri}): codigo {}", result.0 as isize));
+    }
+}
+
+#[cfg(test)]
+mod default_browser_tests {
+    #[test]
+    fn registro_completo_e_shell_execute() {
+        let src = include_str!("main.rs");
+        assert!(src.contains("Capabilities\\\\StartMenu"));
+        assert!(src.contains("StartMenuInternet\", \"LuaBrowser\""));
+        assert!(src.contains("RegisteredApplications\", \"LuaBrowser\""));
+        assert!(src.contains("registeredAppUser=LuaBrowser"));
+        assert!(src.contains("ShellExecuteW(None"));
+        assert!(!src.contains("Command::new(\"explorer\")\n        .arg(\"ms-settings:"));
+    }
 }
 
 // ---------------------------------------------------------------- clique / edit
