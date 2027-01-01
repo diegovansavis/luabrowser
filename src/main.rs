@@ -5728,19 +5728,18 @@ fn main() {
         }
 
         // Ao abrir, se o Lua ainda nao e o navegador padrao, pergunta
-        // uma vez por abertura: Tornar padrao abre a tela oficial do
-        // Windows; Nao fecha e pergunta na proxima abertura; marcando
-        // "Nunca mais mostrar esta mensagem" nao pergunta de novo.
+        // uma vez: Tornar padrao abre a tela oficial do Windows; Nao
+        // encerra a pergunta para sempre, sem caixinha para marcar.
         {
             let mut st = store::load_settings();
             if !st.default_browser_prompt_never && !is_default_browser() {
-                let (tornar, nunca) = ask_dark_dialog(hwnd,
+                let (tornar, respondeu) = ask_dark_dialog(hwnd,
                     "Navegador padrão — Lua Browser",
                     "Deixar o Lua como navegador padrão?",
                     "O Lua ainda não é o navegador padrão.\r\nTornar padrão abre a tela oficial do Windows para você confirmar. Nada muda sem o seu sim lá.",
-                    "Nunca mais mostrar esta mensagem", false,
+                    "", false,
                     "Não", "Tornar padrão", "!", false);
-                if nunca {
+                if !tornar && respondeu {
                     st.default_browser_prompt_never = true;
                     store::save_settings(&st);
                     if let Some(b) = browser_ptr(hwnd) { (*b).settings.default_browser_prompt_never = true; }
