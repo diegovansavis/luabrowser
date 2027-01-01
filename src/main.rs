@@ -4625,7 +4625,7 @@ pub fn ask_site_permission(owner: HWND, origin: &str, label: &str) -> (bool, boo
 pub fn ask_save_password(owner: HWND, origin: &str, username: &str, update: bool) -> (bool, bool) {
     let host = origin.trim_start_matches("https://").trim_start_matches("http://");
     let user = if username.trim().is_empty() { "sem usuário informado".to_string() } else { username.trim().to_string() };
-    let heading = if update { format!("Atualizar senha de {host}?") } else { format!("Salvar senha de {host}?") };
+    let heading = if update { format!("Atualizar usuário e senha de {host}?") } else { format!("Salvar usuário e senha de {host}?") };
     let body = format!("Usuário: {user}\r\nSenha: ••••••••  •  protegida pelo Windows, só neste PC.");
     ask_dark_dialog(owner, "Senhas — Lua Browser", &heading, &body,
         "Nunca perguntar neste site", false, "Agora não", if update { "Atualizar" } else { "Salvar" }, "!", false)

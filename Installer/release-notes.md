@@ -1,1 +1,2 @@
-1. Correção do navegador padrão: o Lua agora lê a escolha atual do Windows novo para HTTP e HTTPS, sem confiar na chave antiga que podia continuar dizendo Lua depois de outro navegador virar padrão. Ao abrir, se não for padrão e você não tiver clicado Não antes, ele pergunta Tornar padrão ou Não.
+1. Ao logar num site, o Lua pergunta na janela bonita marinho e dourada se quer salvar usuário e senha, inclusive login em duas etapas e campo fixo na tela. A senha fica mascarada, protegida pelo Windows só neste PC e nunca entra no log.
+2. Correção do navegador padrão: leitura da escolha atual do Windows para HTTP e HTTPS, perguntando ao abrir se o Lua não for padrão e você não tiver clicado Não antes.

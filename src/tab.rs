@@ -1479,28 +1479,47 @@ pub fn dpapi(data:&[u8],protect:bool)->Option<Vec<u8>>{
 }
 fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
  if private{return;}
+ // Pergunta salvar usuario+senha ao logar. Captura no clique/Enter/
+ // submit ANTES de o site limpar os campos ou trocar de pagina, lembra
+ // o usuario em login de duas etapas (usuario numa tela, senha na
+ // outra) e enxerga campo fixo na tela (offsetParent nulo em modal
+ // position:fixed fazia o campo sumir). Senha nunca vai para log.
  let script=r#"(function(){if(window.__luaPw)return;window.__luaPw=1;
  function send(o){try{chrome.webview.postMessage(JSON.stringify(o))}catch(e){}}
- function visible(e){return e&&!e.disabled&&e.offsetParent!==null}
+ function visible(e){if(!e||e.disabled)return false;var r=e.getBoundingClientRect();
+   if(r.width<2||r.height<2)return false;var c=getComputedStyle(e);
+   return c.display!=='none'&&c.visibility!=='hidden'&&c.opacity!=='0'}
  function pwFields(){return Array.from(document.querySelectorAll('input[type=password]')).filter(visible)}
  function pickPw(){var a=pwFields().filter(function(e){return e.value});if(!a.length)return null;
    return a.find(function(e){return /new-password/i.test(e.autocomplete||'')})||
           a.find(function(e){return /current-password/i.test(e.autocomplete||'')})||a[a.length-1]}
- function pickUser(pw){var all=Array.from(document.querySelectorAll('input')).filter(function(e){
-     return visible(e)&&/^(text|email|tel|)$/i.test(e.type||'')&&e.value});
+ function userFields(){return Array.from(document.querySelectorAll('input')).filter(function(e){
+   return visible(e)&&/^(text|email|tel|)$/i.test(e.type||'')})}
+ function pickUser(pw){var all=userFields().filter(function(e){return e.value});
    var before=all.filter(function(e){return !pw||(e.compareDocumentPosition(pw)&4)});
    var pool=before.length?before:all;
    return pool.find(function(e){return /username|email/i.test(e.autocomplete||'')})||
-          pool.find(function(e){return e.type==='email'})||pool[pool.length-1]||null}
+          pool.find(function(e){return e.type==='email'})||
+          pool.find(function(e){return /user|login|email|conta|cpf/i.test((e.name||'')+' '+(e.id||''))})||
+          pool[pool.length-1]||null}
+ function rememberUser(){var u=pickUser(pickPw())||userFields().find(function(e){
+     return e.value&&/username|email/i.test(e.autocomplete||'')});
+   if(u&&u.value){try{sessionStorage.setItem('__luaUser',u.value)}catch(e){}}}
+ function storedUser(){try{return sessionStorage.getItem('__luaUser')||''}catch(e){return ''}}
  var last='',lastAt=0;
  function capture(){var p=pickPw();if(!p)return;var u=pickUser(p);
-   var key=location.origin+'\n'+(u?u.value:'')+'\n'+p.value;var now=Date.now();
+   var username=u?u.value:storedUser();
+   var key=location.origin+'\n'+username+'\n'+p.value;var now=Date.now();
    if(key===last&&now-lastAt<3000)return;last=key;lastAt=now;
-   send({t:'save',origin:location.origin,username:u?u.value:'',password:p.value})}
- document.addEventListener('submit',capture,true);
- document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button,input[type=submit],input[type=button],[role=button]');
-   if(b&&pwFields().length)setTimeout(capture,0)},true);
- document.addEventListener('keydown',function(e){if(e.key==='Enter'&&pwFields().length)setTimeout(capture,0)},true);
+   send({t:'save',origin:location.origin,username:username,password:p.value})}
+ document.addEventListener('input',rememberUser,true);
+ document.addEventListener('submit',function(){rememberUser();capture()},true);
+ document.addEventListener('click',function(e){rememberUser();
+   var b=e.target.closest&&e.target.closest('button,input[type=submit],input[type=button],[role=button]');
+   if(!b||!pwFields().length)return;
+   var label=((b.innerText||b.value||b.getAttribute('aria-label')||'')+'').toLowerCase();
+   if(b.type==='submit'||/entrar|login|log in|sign in|continuar|avançar|avancar|acessar|confirmar|salvar|criar conta|cadastrar/.test(label))capture()},true);
+ document.addEventListener('keydown',function(e){if(e.key==='Enter'&&pwFields().length){rememberUser();capture()}},true);
  send({t:'fill',origin:location.origin});
  })();"#;
  let h=AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_r:windows::core::Result<()>,_id:String|Ok(())));
@@ -1531,10 +1550,13 @@ fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
          function set(e,v){{if(!e||e.value)return;var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value');
            if(d&&d.set)d.set.call(e,v);else e.value=v;
            e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}))}}
-         function fill(){{var ps=Array.from(document.querySelectorAll('input[type=password]')).filter(function(e){{return !e.disabled&&e.offsetParent!==null}});
+         function vis(e){{if(!e||e.disabled)return false;var r=e.getBoundingClientRect();
+           if(r.width<2||r.height<2)return false;var c=getComputedStyle(e);
+           return c.display!=='none'&&c.visibility!=='hidden'}}
+         function fill(){{var ps=Array.from(document.querySelectorAll('input[type=password]')).filter(vis);
            if(!ps.length)return false;
            var p=ps.find(function(e){{return /current-password/i.test(e.autocomplete||'')}})||ps[0];
-           var all=Array.from(document.querySelectorAll('input')).filter(function(e){{return !e.disabled&&e.offsetParent!==null&&/^(text|email|tel|)$/i.test(e.type||'')}});
+           var all=Array.from(document.querySelectorAll('input')).filter(function(e){{return vis(e)&&/^(text|email|tel|)$/i.test(e.type||'')}});
            var before=all.filter(function(e){{return e.compareDocumentPosition(p)&4}});
            var pool=before.length?before:all;
            var u=pool.find(function(e){{return /username|email/i.test(e.autocomplete||'')}})||pool.find(function(e){{return e.type==='email'}})||pool[pool.length-1];
