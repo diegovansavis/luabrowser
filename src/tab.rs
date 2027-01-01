@@ -986,6 +986,14 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                     let _ = unsafe { a.SetHandled(true) };
                     return Ok(());
                 }
+                // Mister ativado: entrega para ele abrir a janela dele
+                // igual no Chrome. Se ele nao estiver no PC ou nao
+                // abrir, o Lua baixa normalmente aqui embaixo.
+                if mister_enabled() && is_direct_download_url(&uri) && hand_to_mister(&uri, &name) {
+                    let _ = unsafe { a.SetCancel(true) };
+                    let _ = unsafe { a.SetHandled(true) };
+                    return Ok(());
+                }
                 let dest = unique_path(&store::downloads_dir().join(&name));
                 let dstr = dest.to_string_lossy().to_string();
                 let v = wide(&dstr);
@@ -1521,10 +1529,67 @@ fn list_extensions_raw(b: &Browser) -> Vec<ExtInfo> {
     Vec::new()
 }
 
+static MISTER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn mister_enabled() -> bool {
+    MISTER_ENABLED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// URL do popup declarado no manifest da extensao instalada pelo Lua
+/// (action.default_popup / browser_action.default_popup). Abre numa
+/// aba do proprio Lua, igual pagina da extensao.
+pub fn extension_popup_url(id: &str) -> Option<String> {
+    let manifest = store::data_dir().join("extensions-store").join(id).join("manifest.json");
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let popup = v.get("action").and_then(|a| a.get("default_popup"))
+        .or_else(|| v.get("browser_action").and_then(|a| a.get("default_popup")))
+        .or_else(|| v.get("side_panel").and_then(|a| a.get("default_path")))
+        .and_then(|x| x.as_str())?;
+    let popup = popup.trim_start_matches('/');
+    if popup.is_empty() { return None; }
+    Some(format!("chrome-extension://{id}/{popup}"))
+}
+
+fn mister_exe() -> Option<std::path::PathBuf> {
+    let mut bases: Vec<std::path::PathBuf> = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Ok(v) = std::env::var(var) {
+            bases.push(std::path::PathBuf::from(v));
+            bases.push(std::path::PathBuf::from(std::env::var(var).unwrap()).join("Programs"));
+        }
+    }
+    for base in bases {
+        for folder in ["Mister Download Manager", "MisterDownloadManager"] {
+            let exe = base.join(folder).join("misterdownloadmanager.exe");
+            if exe.is_file() { return Some(exe); }
+        }
+    }
+    None
+}
+
+/// Entrega o download ao Mister Download Manager instalado, que abre
+/// a janela dele igual no Chrome. Se nao achar o programa ou ele nao
+/// abrir, retorna false e o Lua baixa normalmente, sem bloquear.
+fn hand_to_mister(uri: &str, name: &str) -> bool {
+    let Some(exe) = mister_exe() else { return false };
+    std::process::Command::new(exe)
+        .arg("/d").arg(uri)
+        .arg("/p").arg(store::downloads_dir())
+        .arg("/f").arg(name)
+        .spawn()
+        .is_ok()
+}
+
 /// Lista só extensões escolhidas pela pessoa. Clipboard/PDF são
 /// componentes internos do WebView2, não extensões instaladas no Lua.
 pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
-    list_extensions_raw(b).into_iter().filter(|e| !is_builtin_extension(&e.name)).collect()
+    let all = list_extensions_raw(b);
+    MISTER_ENABLED.store(
+        all.iter().any(|e| e.enabled && e.name.to_lowercase().contains("mister")),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    all.into_iter().filter(|e| !is_builtin_extension(&e.name)).collect()
 }
 
 /// Uma vez por abertura: tenta remover os componentes internos e, se o
@@ -1533,7 +1598,12 @@ pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
 pub fn clean_builtin_extensions(b: &Browser) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
-    for e in list_extensions_raw(b) {
+    let all = list_extensions_raw(b);
+    MISTER_ENABLED.store(
+        all.iter().any(|e| e.enabled && e.name.to_lowercase().contains("mister")),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    for e in all {
         if is_builtin_extension(&e.name) {
             if remove_extension_inner(b, &e.id).is_err() && e.enabled {
                 let _ = set_extension_enabled_inner(b, &e.id, false);

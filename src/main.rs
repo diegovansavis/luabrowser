@@ -2256,7 +2256,7 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
         36 => tab::print_active(b),
         24 => show_dark_message(hwnd, "Ajuda e sobre — Lua Browser",
             &format!("Lua Browser {}", env!("CARGO_PKG_VERSION")),
-            "Navegador leve com bloqueio de anúncios.\r\nExtensões instalam direto da Chrome Web Store pelo botão Adicionar ao Lua, ou de pasta descompactada. O popup da extensão não aparece neste motor.", true),
+            "Navegador leve com bloqueio de anúncios.\r\nExtensões instalam direto da Chrome Web Store pelo botão Adicionar ao Lua, ou de pasta descompactada. Selecione uma extensão e toque em Abrir popup para usar a janelinha dela.", true),
         37 => toggle_fullscreen(hwnd),
         38 => share_active(hwnd,b),
         39 => open_list_window(hwnd,4),
@@ -3663,18 +3663,19 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let aux = Box::into_raw(Box::new(ExtAux { ids: Vec::new(), enabled: Vec::new() }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
             mk_title(hwnd, "Extensões", "Nenhuma vem instalada. Você escolhe o que adicionar.");
-            mk_static(hwnd, "Na Chrome Web Store, toque em Adicionar ao Lua e confira as permissões aqui. O popup da extensão não aparece neste motor.", rr(24, 76, 632, 36));
+            mk_static(hwnd, "Na Chrome Web Store, toque em Adicionar ao Lua e confira as permissões aqui. Selecione uma extensão e toque em Abrir popup para usar a janelinha dela.", rr(24, 76, 632, 36));
             let lb = match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0), w!("LISTBOX"), PCWSTR::null(),
                 WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_NOTIFY as u32 | WS_VSCROLL.0 | LBS_NOINTEGRALHEIGHT as u32 | LBS_OWNERDRAWFIXED as u32 | LBS_HASSTRINGS as u32),
                 24, 122, 632, 320, Some(hwnd), Some(HMENU(ID_LIST as usize as *mut core::ffi::c_void)), None, None) {
                 Ok(h) => h, Err(_) => return LRESULT(0),
             };
             let _ = SendMessageW(lb, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(sc(52) as isize)));
-            mk_button(hwnd, "Chrome Web Store", 44, rr(24, 458, 142, 48));
-            mk_button(hwnd, "Instalar de pasta…", 40, rr(176, 458, 142, 48));
-            mk_button(hwnd, "Ativar/Desligar", 41, rr(328, 458, 142, 48));
-            mk_button(hwnd, "Remover", 42, rr(480, 458, 84, 48));
-            mk_button(hwnd, "Fechar", 43, rr(574, 458, 82, 48));
+            mk_button(hwnd, "Chrome Web Store", 44, rr(24, 458, 128, 48));
+            mk_button(hwnd, "Instalar de pasta…", 40, rr(160, 458, 128, 48));
+            mk_button(hwnd, "Abrir popup", 45, rr(296, 458, 104, 48));
+            mk_button(hwnd, "Ativar/Desligar", 41, rr(408, 458, 120, 48));
+            mk_button(hwnd, "Remover", 42, rr(536, 458, 72, 48));
+            mk_button(hwnd, "Fechar", 43, rr(616, 458, 40, 48));
             refresh_extensions(hwnd);
             LRESULT(0)
         }
@@ -3709,6 +3710,24 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             }
                             refresh_extensions(hwnd);
                         }
+                    }
+                }
+                45 => {
+                    let sel = SendMessageW(GetDlgItem(Some(hwnd), ID_LIST).unwrap_or_default(), LB_GETCURSEL, None, None).0 as i32;
+                    let eid = if sel >= 0 {
+                        ext_aux(hwnd).and_then(|aux| (&(*aux).ids).get(sel as usize).cloned()).unwrap_or_default()
+                    } else { String::new() };
+                    if eid.is_empty() {
+                        show_dark_message(hwnd, "Extensões — Lua Browser",
+                            "Escolha uma extensão", "Toque numa extensão da lista primeiro.", false);
+                    } else if let Some(url) = tab::extension_popup_url(&eid) {
+                        if let Some(b) = browser_ptr(owner) {
+                            (*b).open_tab(&url, false);
+                        }
+                        let _ = DestroyWindow(hwnd);
+                    } else {
+                        show_dark_message(hwnd, "Extensões — Lua Browser",
+                            "Sem popup", "Esta extensão não declarou uma janelinha popup.", false);
                     }
                 }
                 41 | 42 => {
@@ -5403,7 +5422,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                                 match result {
                                     Ok(installed) => show_dark_message(hwnd, "Extensões — Lua Browser",
                                         "Extensão instalada",
-                                        &format!("{installed} está ativa no Lua Browser. Recarregue a página para ela agir. O popup dela não aparece neste motor."), true),
+                                        &format!("{installed} está ativa no Lua Browser. Recarregue a página para ela agir. Toque em Extensões e Abrir popup para usar a janelinha dela."), true),
                                     Err(e) => {
                                         let _ = std::fs::remove_dir_all(&dest);
                                         show_dark_message(hwnd, "Extensões — Lua Browser",

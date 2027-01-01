@@ -1,6 +1,6 @@
 [package]
 name = "velozbrowser"
-version = "1.7.15"
+version = "1.7.16"
 edition = "2024"
 
 [dependencies]
