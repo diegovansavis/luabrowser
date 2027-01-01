@@ -1,1 +1,2 @@
-1. Corrigido o botão Tornar navegador padrão: agora ele abre a tela oficial Aplicativos padrão já no Lua Browser, em vez de abrir a pasta Documentos. O erro era entregar o endereço das Configurações ao Explorer como se fosse uma pasta; agora o Lua registra o candidato completo como navegador e abre a tela pelo caminho certo do Windows, sem forçar a escolha.
+1. Ao abrir, se o Lua ainda não for o navegador padrão, ele pergunta se quer deixar o Lua como padrão: Tornar padrão abre a tela oficial do Windows já no Lua Browser, Não pergunta de novo na próxima abertura e marcando Nunca mais mostrar esta mensagem ele não pergunta mais.
+2. Corrigido o botão Tornar navegador padrão das Configurações, que abria a pasta Documentos em vez da tela do Windows.

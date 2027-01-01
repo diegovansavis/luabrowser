@@ -239,6 +239,8 @@ pub struct Settings {
     pub browser_import_source: String,
     #[serde(default = "yes")]
     pub offer_passwords: bool,
+    #[serde(default)]
+    pub default_browser_prompt_never: bool,
 }
 
 fn default_home() -> String { GOOGLE_HOME.into() }
@@ -276,6 +278,7 @@ impl Default for Settings {
             browser_import_prompt_version: 0,
             browser_import_source: String::new(),
             offer_passwords: true,
+            default_browser_prompt_never: false,
         }
     }
 }
@@ -329,6 +332,9 @@ pub fn save_settings(s: &Settings) {
     let mut c = s.clone(); c.show_favbar = true;
     let old: Settings = read_json("settings.json");
     preserve_import_state(&mut c, &old);
+    // "Nunca mais mostrar" do navegador padrao tambem e monotonico:
+    // copia antiga em memoria nao pode ressuscitar a pergunta.
+    c.default_browser_prompt_never = c.default_browser_prompt_never || old.default_browser_prompt_never;
     write_json("settings.json", &c);
 }
 
