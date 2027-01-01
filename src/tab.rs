@@ -768,6 +768,10 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                     crate::post_retry_nav(HWND(hwnd_raw as *mut c_void), id, generation, &url);
                 });
             }
+            // Segunda camada da loja: se o script de document-created
+            // nao pegou (timing do motor), injeta de novo com a pagina
+            // pronta. O script e idempotente e so age na loja.
+            if let Some(w) = &wv { inject_webstore_script(w); }
             crate::refresh_chrome(b);
             Ok(())
         }));
@@ -1553,27 +1557,79 @@ fn wire_passwords(webview:&ICoreWebView2,hwnd:HWND,private:bool){
 /// Interceptamos o clique, trocamos o rótulo para Lua e mandamos o ID
 /// para a janela principal baixar o pacote oficial e pedir permissão
 /// na nossa janela. Não fingimos ser Chrome.
+///
+/// Causa do erro da 1.7.4: AddScriptToExecuteOnDocumentCreated roda
+/// antes do HTML existir; document.documentElement ainda é null.
+/// O script antigo chamava MutationObserver.observe(documentElement)
+/// e quebrava ali, antes de registrar o clique — por isso o botão
+/// continuava "Usar no Chrome" e abria o aviso do Edge. Agora o
+/// clique é registrado primeiro, sem tocar no DOM, e a troca do
+/// rótulo espera o documento existir (observer no document, evento
+/// DOMContentLoaded e varredura periódica curta como reserva).
+const WEBSTORE_SCRIPT: &str = r#"(function(){try{
+  if(location.hostname!=='chromewebstore.google.com')return;
+  if(window.__luaStore2)return;window.__luaStore2=1;
+  var labels=/^(usar no chrome|add to chrome|adicionar ao chrome|añadir a chrome|adicionar ao lua)$/i;
+  function norm(t){return (t||'').replace(/\s+/g,' ').trim()}
+  function labelOf(b){return norm(b.getAttribute&&b.getAttribute('aria-label'))||norm(b.innerText||b.textContent)}
+  function relabel(){
+    if(!document.querySelectorAll)return;
+    document.querySelectorAll('button,[role=button],a').forEach(function(b){
+      if(!labels.test(labelOf(b)))return;
+      if(norm(b.innerText||b.textContent)==='Adicionar ao Lua')return;
+      var done=false;
+      var walker=document.createTreeWalker(b,NodeFilter.SHOW_TEXT);
+      var n;while((n=walker.nextNode())){if(labels.test(norm(n.nodeValue))){n.nodeValue='Adicionar ao Lua';done=true;break}}
+      if(!done)b.textContent='Adicionar ao Lua';
+      try{b.setAttribute('aria-label','Adicionar ao Lua')}catch(_){}
+    });
+  }
+  var lastPost=0;
+  function intercept(e){
+    var path=(e.composedPath&&e.composedPath())||[];
+    var b=null;
+    for(var i=0;i<path.length;i++){var el=path[i];
+      if(el&&el.nodeType===1&&labels.test(labelOf(el))){b=el;break}}
+    if(!b&&e.target&&e.target.closest){
+      var c=e.target.closest('button,[role=button],a');
+      if(c&&labels.test(labelOf(c)))b=c;
+    }
+    if(!b)return;
+    var m=location.pathname.match(/\/detail\/[^/]+\/([a-p]{32})/);if(!m)return;
+    e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
+    if(e.type!=='click')return;
+    var now=Date.now();if(now-lastPost<3000)return;lastPost=now;
+    var h=document.querySelector('h1');
+    try{chrome.webview.postMessage(JSON.stringify({t:'cws-install',origin:location.origin,id:m[1],name:h?h.textContent.trim():''}))}catch(_){}
+  }
+  ['pointerdown','mousedown','click'].forEach(function(type){
+    document.addEventListener(type,intercept,true);
+  });
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Enter'||e.key===' '){var ev={type:'click',target:e.target,composedPath:function(){return e.composedPath?e.composedPath():[e.target]},preventDefault:function(){e.preventDefault()},stopImmediatePropagation:function(){e.stopImmediatePropagation()},stopPropagation:function(){e.stopPropagation()}};intercept(ev);}
+  },true);
+  function arm(){
+    relabel();
+    try{new MutationObserver(relabel).observe(document,{childList:true,subtree:true,characterData:true})}catch(_){}
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',arm);
+  else arm();
+  var tries=0;var iv=setInterval(function(){relabel();if(++tries>80)clearInterval(iv)},250);
+}catch(_){}})();"#;
+
+fn inject_webstore_script(webview: &ICoreWebView2) {
+    let h = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(
+        |_r: windows::core::Result<()>, _j: String| Ok(()),
+    ));
+    let wv = wide(WEBSTORE_SCRIPT);
+    let _ = unsafe { webview.ExecuteScript(PCWSTR(wv.as_ptr()), &h) };
+    std::mem::forget(h);
+}
+
 fn wire_webstore(webview: &ICoreWebView2, hwnd: HWND, private: bool) {
     if private { return; }
-    let script = r#"(function(){if(window.__luaStore)return;window.__luaStore=1;
-      if(location.hostname!=='chromewebstore.google.com')return;
-      var labels=/^(usar no chrome|add to chrome|adicionar ao chrome|añadir a chrome)$/i;
-      function relabel(){document.querySelectorAll('button,[role=button]').forEach(function(b){
-        var t=(b.innerText||b.textContent||'').trim();
-        if(labels.test(t))b.textContent='Adicionar ao Lua';});}
-      relabel();new MutationObserver(relabel).observe(document.documentElement,{childList:true,subtree:true});
-      document.addEventListener('click',function(e){
-        var b=e.target.closest&&e.target.closest('button,[role=button]');if(!b)return;
-        var t=(b.innerText||b.textContent||'').trim();
-        if(!/^(adicionar ao lua|usar no chrome|add to chrome|adicionar ao chrome)$/i.test(t))return;
-        var m=location.pathname.match(/\/detail\/[^/]+\/([a-p]{32})/);if(!m)return;
-        e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
-        var h=document.querySelector('h1');
-        try{chrome.webview.postMessage(JSON.stringify({t:'cws-install',origin:location.origin,id:m[1],name:h?h.textContent.trim():''}))}catch(_){}
-      },true);
-    })();"#;
     let h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_r: windows::core::Result<()>, _id: String| Ok(())));
-    let wv = wide(script);
+    let wv = wide(WEBSTORE_SCRIPT);
     let _ = unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wv.as_ptr()), &h) };
     std::mem::forget(h);
     let mh = WebMessageReceivedEventHandler::create(Box::new(move |_wv: Option<ICoreWebView2>, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
@@ -1616,6 +1672,16 @@ mod nav_tests {
         }
         assert!(retryable_url("https://www.youtube.com/watch?v=x"));
         assert!(!retryable_url("data:text/html,VZ_ERR"));
+    }
+    #[test]
+    fn loja_registra_clique_antes_de_tocar_no_dom() {
+        // Regressao 1.7.4: observe(documentElement) com DOM ainda
+        // inexistente quebrava o script antes do clique.
+        assert!(!WEBSTORE_SCRIPT.contains("observe(document.documentElement"));
+        let clique = WEBSTORE_SCRIPT.find("addEventListener(type,intercept").unwrap();
+        let observer = WEBSTORE_SCRIPT.find("MutationObserver").unwrap();
+        assert!(clique < observer);
+        assert!(WEBSTORE_SCRIPT.contains("Adicionar ao Lua"));
     }
     #[test]
     fn certificado_e_erro_real() {
