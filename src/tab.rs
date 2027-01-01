@@ -1253,9 +1253,10 @@ fn suggested_name(uri: &str, content_disposition: &str) -> String {
     //    "/" era a causa do "-download.bin" fantasma)
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
     if let Some(tail) = path.rsplit('/').find(|x| !x.trim().is_empty()) {
-        // ignora o dominio quando a URL nao tem caminho de arquivo
+        // ignora o dominio quando a URL nao tem caminho de arquivo:
+        // "https://site.example/" nao pode virar arquivo "site.example"
         let after_scheme = path.split("://").nth(1).unwrap_or(path);
-        if after_scheme.contains('/') {
+        if after_scheme.trim_end_matches('/').contains('/') {
             let name = sanitize_file_name(&percent_decode(tail));
             if !name.is_empty() {
                 return with_extension(name);
