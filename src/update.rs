@@ -814,7 +814,13 @@ pub fn spawn_apply_and_restart(staged: StagedUpdate) {
         esc(&staged.staging_dir)
     ));
     let exe_full = staged.app_dir.join(&staged.exe_name);
-    lines.push(format!("Start-Process -FilePath '{}'", esc(&exe_full)));
+    // reabre no mesmo perfil em que a atualizacao foi clicada
+    let profile = crate::store::current_profile_id();
+    if profile == crate::store::PRINCIPAL_PROFILE {
+        lines.push(format!("Start-Process -FilePath '{}'", esc(&exe_full)));
+    } else {
+        lines.push(format!("Start-Process -FilePath '{}' -ArgumentList '--perfil={}'", esc(&exe_full), profile));
+    }
 
     if fs::write(&script_path, lines.join("\r\n")).is_ok() {
         let _ = std::process::Command::new("powershell.exe")

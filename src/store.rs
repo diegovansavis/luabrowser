@@ -6,11 +6,199 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn data_dir() -> PathBuf {
+/// Pasta raiz de todos os perfis. O perfil principal continua morando
+/// direto nela (favoritos, historico, senhas, extensoes e login de quem
+/// ja usa nao mudam de lugar); cada perfil novo ganha a subpasta
+/// profiles\<id> com tudo isolado, inclusive o WebView2.
+pub fn base_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
     let d = PathBuf::from(base).join("VelozBrowser");
     let _ = fs::create_dir_all(&d);
     d
+}
+
+pub const PRINCIPAL_PROFILE: &str = "principal";
+
+static CURRENT_PROFILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Id seguro de perfil: so minusculas, numeros e hifen. Qualquer outra
+/// coisa (caminho, "..", vazio) cai no perfil principal.
+pub fn sanitize_profile_id(id: &str) -> String {
+    let clean: String = id.trim().to_lowercase().chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let clean = clean.trim_matches('-').to_string();
+    if clean.is_empty() || clean.len() > 48 { PRINCIPAL_PROFILE.into() } else { clean }
+}
+
+/// Define o perfil deste processo. Chamado uma vez no inicio do main,
+/// antes de qualquer leitura de dados.
+pub fn set_current_profile(id: &str) {
+    let _ = CURRENT_PROFILE.set(sanitize_profile_id(id));
+}
+
+pub fn current_profile_id() -> String {
+    CURRENT_PROFILE.get().cloned().unwrap_or_else(|| PRINCIPAL_PROFILE.into())
+}
+
+pub fn profile_dir_in(base: &std::path::Path, id: &str) -> PathBuf {
+    let id = sanitize_profile_id(id);
+    if id == PRINCIPAL_PROFILE { base.to_path_buf() } else { base.join("profiles").join(id) }
+}
+
+pub fn profile_dir(id: &str) -> PathBuf {
+    let d = profile_dir_in(&base_dir(), id);
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
+pub fn data_dir() -> PathBuf {
+    profile_dir(&current_profile_id())
+}
+
+// ---------------------------------------------------------------- perfis
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: u32,
+    /// Nome do arquivo da foto dentro da pasta do perfil (vazio = inicial).
+    #[serde(default)]
+    pub avatar: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct ProfileRegistry {
+    #[serde(default)]
+    profiles: Vec<Profile>,
+    #[serde(default)]
+    last: String,
+}
+
+fn registry_path() -> PathBuf { base_dir().join("profiles.json") }
+
+fn load_registry() -> ProfileRegistry {
+    let mut r: ProfileRegistry = fs::read_to_string(registry_path()).ok()
+        .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    if !r.profiles.iter().any(|p| p.id == PRINCIPAL_PROFILE) {
+        r.profiles.insert(0, Profile { id: PRINCIPAL_PROFILE.into(), name: "Principal".into(), color: 0, avatar: String::new() });
+    }
+    r
+}
+
+fn save_registry(r: &ProfileRegistry) {
+    if let Ok(s) = serde_json::to_string_pretty(r) {
+        let _ = fs::write(registry_path(), s);
+    }
+}
+
+pub fn load_profiles() -> Vec<Profile> {
+    load_registry().profiles
+}
+
+pub fn current_profile() -> Profile {
+    let id = current_profile_id();
+    load_profiles().into_iter().find(|p| p.id == id)
+        .unwrap_or(Profile { id, name: "Principal".into(), color: 0, avatar: String::new() })
+}
+
+/// Ultimo perfil usado: abrir pelo atalho volta para ele, igual Chrome.
+pub fn last_profile_id() -> String {
+    let r = load_registry();
+    let id = sanitize_profile_id(&r.last);
+    if r.profiles.iter().any(|p| p.id == id) { id } else { PRINCIPAL_PROFILE.into() }
+}
+
+pub fn remember_last_profile(id: &str) {
+    let mut r = load_registry();
+    r.last = sanitize_profile_id(id);
+    save_registry(&r);
+}
+
+fn profile_slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        let c = match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        };
+        if c.is_ascii_alphanumeric() { s.push(c); }
+        else if !s.ends_with('-') && !s.is_empty() { s.push('-'); }
+    }
+    let s = s.trim_matches('-').chars().take(24).collect::<String>();
+    if s.is_empty() || s == PRINCIPAL_PROFILE { "perfil".into() } else { s }
+}
+
+/// Cria perfil novo vazio e isolado. Nao copia nada do perfil atual:
+/// favoritos, historico, senhas, extensoes e login nascem limpos.
+pub fn create_profile(name: &str, color: u32) -> Profile {
+    let mut r = load_registry();
+    let base = profile_slug(name);
+    let mut id = format!("{base}-{}", now());
+    let mut n = 2;
+    while r.profiles.iter().any(|p| p.id == id) {
+        id = format!("{base}-{}-{n}", now());
+        n += 1;
+    }
+    let p = Profile {
+        id,
+        name: if name.trim().is_empty() { "Novo perfil".into() } else { name.trim().chars().take(40).collect() },
+        color,
+        avatar: String::new(),
+    };
+    let dir = profile_dir(&p.id);
+    let _ = fs::create_dir_all(&dir);
+    // Perfil novo nasce limpo de dados, mas herda o conforto basico
+    // (tema, idioma, zoom, buscador) e o "nunca mais perguntar" do
+    // navegador padrao, para nao repetir pergunta ja respondida.
+    // Favoritos, historico, senhas, extensoes e login NAO sao copiados.
+    let cur = load_settings();
+    let seed = Settings {
+        home: cur.home,
+        search_engine: cur.search_engine,
+        theme: cur.theme,
+        zoom_default: cur.zoom_default,
+        adblock: cur.adblock,
+        downloads_dir: cur.downloads_dir,
+        language: cur.language,
+        font_scale: cur.font_scale,
+        high_contrast: cur.high_contrast,
+        offer_passwords: cur.offer_passwords,
+        default_browser_prompt_never: cur.default_browser_prompt_never,
+        ..Settings::default()
+    };
+    if let Ok(s) = serde_json::to_string_pretty(&seed) {
+        let _ = fs::write(dir.join("settings.json"), s);
+    }
+    r.profiles.push(p.clone());
+    save_registry(&r);
+    p
+}
+
+pub fn update_profile(id: &str, name: &str, color: u32, avatar: Option<&str>) {
+    let mut r = load_registry();
+    if let Some(p) = r.profiles.iter_mut().find(|p| p.id == sanitize_profile_id(id)) {
+        if !name.trim().is_empty() { p.name = name.trim().chars().take(40).collect(); }
+        p.color = color;
+        if let Some(a) = avatar { p.avatar = a.to_string(); }
+    }
+    save_registry(&r);
+}
+
+/// Caminho da foto do perfil, se houver arquivo de verdade.
+pub fn profile_avatar_path(p: &Profile) -> Option<PathBuf> {
+    if p.avatar.trim().is_empty() { return None; }
+    let name = std::path::Path::new(&p.avatar).file_name()?.to_string_lossy().into_owned();
+    let path = profile_dir(&p.id).join(name);
+    if path.is_file() { Some(path) } else { None }
 }
 
 pub fn udf_dir() -> PathBuf {
@@ -1363,5 +1551,36 @@ mod download_tests {
         assert!(is_phantom_download(r"C:\Users\Diego\Downloads\Lua Browser\-download.bin", false));
         assert!(!is_phantom_download(r"C:\Users\Diego\Downloads\-download.bin", true));
         assert!(!is_phantom_download(r"C:\Users\Diego\Downloads\arquivo.pdf", false));
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn principal_fica_na_raiz_e_novo_isolado() {
+        let base = PathBuf::from(r"C:\Users\Diego\AppData\Local\VelozBrowser");
+        assert_eq!(profile_dir_in(&base, "principal"), base);
+        assert_eq!(
+            profile_dir_in(&base, "trabalho-123"),
+            base.join("profiles").join("trabalho-123")
+        );
+    }
+
+    #[test]
+    fn id_malicioso_cai_no_principal() {
+        assert_eq!(sanitize_profile_id("..\\..\\Windows"), "windows");
+        assert_eq!(sanitize_profile_id(""), PRINCIPAL_PROFILE);
+        assert_eq!(sanitize_profile_id("///"), PRINCIPAL_PROFILE);
+        let base = PathBuf::from(r"C:\Base");
+        assert_eq!(profile_dir_in(&base, ".."), base);
+    }
+
+    #[test]
+    fn slug_com_acento() {
+        assert_eq!(profile_slug("João Trabalho"), "joao-trabalho");
+        assert_eq!(profile_slug("Principal"), "perfil");
+        assert_eq!(profile_slug("   "), "perfil");
     }
 }

@@ -1081,10 +1081,38 @@ pub fn bitmap_for(url: &str) -> Option<HBITMAP> {
     Some(bmp)
 }
 
-/// Desenha o favicon (ou nada se nao houver) em (x,y) com `size` px.
-/// Retorna true se desenhou — o chamador cai no avatar de inicial.
-pub unsafe fn draw(hdc: HDC, url: &str, x: i32, y: i32, size: i32) -> bool {
-    let Some(bmp) = bitmap_for(url) else { return false };
+/// Foto do perfil do Lua: decodifica uma vez e guarda o bitmap,
+/// relendo so se o arquivo mudar (tamanho/data).
+pub unsafe fn draw_file(hdc: HDC, path: &std::path::Path, x: i32, y: i32, size: i32) -> bool {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(String, u64, usize)>> = Mutex::new(None);
+    let meta = match std::fs::metadata(path) { Ok(m) => m, Err(_) => return false };
+    let stamp = meta.len() ^ meta.modified().ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs()).unwrap_or(0);
+    let key = path.to_string_lossy().into_owned();
+    let bmp = {
+        let mut c = CACHE.lock().unwrap();
+        if let Some((k, s, b)) = c.as_ref() {
+            if *k == key && *s == stamp { HBITMAP(*b as *mut c_void) } else {
+                let _ = DeleteObject(HBITMAP(*b as *mut c_void).into());
+                *c = None;
+                match std::fs::read(path).ok().and_then(|bytes| image_to_hbitmap(&bytes)) {
+                    Some(b) => { *c = Some((key, stamp, b.0 as usize)); b }
+                    None => return false,
+                }
+            }
+        } else {
+            match std::fs::read(path).ok().and_then(|bytes| image_to_hbitmap(&bytes)) {
+                Some(b) => { *c = Some((key, stamp, b.0 as usize)); b }
+                None => return false,
+            }
+        }
+    };
+    draw_bitmap(hdc, bmp, x, y, size)
+}
+
+unsafe fn draw_bitmap(hdc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) -> bool {
     let hdc_mem = CreateCompatibleDC(Some(hdc));
     if hdc_mem.is_invalid() {
         return false;
@@ -1109,6 +1137,13 @@ pub unsafe fn draw(hdc: HDC, url: &str, x: i32, y: i32, size: i32) -> bool {
     let _ = SelectObject(hdc_mem, old);
     let _ = DeleteDC(hdc_mem);
     ok
+}
+
+/// Desenha o favicon (ou nada se nao houver) em (x,y) com `size` px.
+/// Retorna true se desenhou — o chamador cai no avatar de inicial.
+pub unsafe fn draw(hdc: HDC, url: &str, x: i32, y: i32, size: i32) -> bool {
+    let Some(bmp) = bitmap_for(url) else { return false };
+    draw_bitmap(hdc, bmp, x, y, size)
 }
 
 // ----------------------------------------------------------- desenho

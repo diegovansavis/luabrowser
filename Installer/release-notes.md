@@ -1,3 +1,3 @@
-1. Download direto corrigido: clicar num link de arquivo, como o .exe do PlumaISO, baixa uma vez só, sem repetir em loop, sem página de erro e sem aba vazia. Os duplicados que já estão na sua pasta Downloads não foram apagados.
-2. Mister Download Manager: com a extensão ativada, o download é entregue para o Mister abrir a janela dele igual no Chrome; se ele não estiver no PC ou não abrir, o Lua baixa normalmente para a pasta Downloads.
-3. Popup de extensão: em Extensões, selecione a extensão e toque em Abrir popup para usar a janelinha dela.
+1. Perfis separados no Lua Browser: toque no avatar redondo no topo, ao lado das extensões, para ver os perfis, adicionar um novo e trocar de perfil.
+2. Cada perfil tem nome, foto ou cor própria e guarda separados favoritos, histórico, senhas, extensões, conta Lua e login dos sites. Um perfil não vê os dados do outro.
+3. O perfil Principal continua com tudo que você já tinha, sem apagar nem mover nada. Perfil novo nasce limpo e já abre nele; ao fechar e abrir pelo atalho, o Lua volta ao último perfil usado.

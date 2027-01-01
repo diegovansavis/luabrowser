@@ -1059,7 +1059,11 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
                 let cx = (r.left + r.right) / 2;
                 let cy = (r.top + r.bottom) / 2;
                 let col = if enabled { pal.text } else { pal.text_dim };
-                icon(hdc, match code { B_EXT => 49, B_PROFILE => 50, B_FAVOVER => 51, c => c }, cx, cy, 19, col);
+                if code == B_PROFILE {
+                    draw_profile_avatar(hdc, &store::current_profile(), cx, cy, sc(11));
+                } else {
+                    icon(hdc, match code { B_EXT => 49, B_FAVOVER => 51, c => c }, cx, cy, 19, col);
+                }
             }
         }
 
@@ -2246,7 +2250,7 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
         2 => b.open_tab("", true),
         3 => {
             if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).arg("--nova-janela").spawn();
+                let _ = std::process::Command::new(exe).arg("--nova-janela").arg(format!("--perfil={}", store::current_profile_id())).spawn();
             }
         }
         11 => open_list_window(hwnd, 1),
@@ -3228,6 +3232,221 @@ fn edit_favorite_ui(hwnd:HWND){unsafe{
  let owner=owner_window(hwnd);if let Some(b)=browser_ptr(owner){(*b).favs=favs;refresh_chrome(&mut *b);}
 }}
 
+// ---------------------------------------------------------------- perfis
+// Perfis separados igual navegador de verdade, sem copiar o Chrome:
+// cada perfil tem favoritos, historico, senhas, extensoes, conta Lua
+// e login dos sites isolados na pasta dele. O principal continua na
+// raiz de sempre, sem mover nada de quem ja usa.
+
+const PROFILE_COLORS: [COLORREF; 8] = [
+    rgb(0x2B, 0x5C, 0xE6), rgb(0xD9, 0xA4, 0x21), rgb(0x1E, 0x9E, 0x6A),
+    rgb(0xC2, 0x39, 0x5B), rgb(0x7C, 0x3A, 0xED), rgb(0x0E, 0x8A, 0x9E),
+    rgb(0xE0, 0x6A, 0x1E), rgb(0x4A, 0x5A, 0x6A),
+];
+
+fn profile_color(p: &store::Profile) -> COLORREF {
+    PROFILE_COLORS[(p.color as usize) % PROFILE_COLORS.len()]
+}
+
+/// Avatar do perfil: foto escolhida ou circulo colorido com a inicial.
+fn draw_profile_avatar(hdc: HDC, p: &store::Profile, cx: i32, cy: i32, r: i32) {
+    unsafe {
+        if let Some(path) = store::profile_avatar_path(p) {
+            if crate::favicon::draw_file(hdc, &path, cx - r, cy - r, r * 2) {
+                let pen = pen_c(profile_color(p), 2);
+                circ(hdc, cx, cy, r, pen);
+                let _ = DeleteObject(pen.into());
+                return;
+            }
+        }
+        let br = CreateSolidBrush(profile_color(p));
+        ell(hdc, cx, cy, r, r, br);
+        let _ = DeleteObject(br.into());
+        let initial = p.name.trim().chars().next().unwrap_or('L').to_uppercase().next().unwrap_or('L');
+        txt(hdc, &initial.to_string(), rr(cx - r, cy - r, r * 2, r * 2), rgb(0xFF, 0xFF, 0xFF), (r * 11 / 10).max(10), true, true);
+    }
+}
+
+/// Troca de perfil: abre o Lua naquele perfil e fecha esta janela.
+/// Sessao, favoritos e login de cada um ficam guardados na pasta dele.
+fn switch_profile(owner: HWND, id: &str) {
+    let id = store::sanitize_profile_id(id);
+    if id == store::current_profile_id() { return; }
+    store::remember_last_profile(&id);
+    if let Ok(exe) = std::env::current_exe() {
+        if std::process::Command::new(exe).arg(format!("--perfil={id}")).spawn().is_ok() {
+            unsafe { let _ = PostMessageW(Some(owner), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        }
+    }
+}
+
+const PF_LIST: i32 = 900;
+const PF_NAME: i32 = 901;
+
+fn open_profiles_window(owner: HWND) {
+    unsafe {
+        if focus_existing(w!("LuaProfiles")) { return; }
+        let hinst = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
+        let cls = w!("LuaProfiles");
+        let _ = RegisterClassExW(&WNDCLASSEXW{cbSize:std::mem::size_of::<WNDCLASSEXW>()as u32,style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(profiles_proc),hInstance:hinst,hIcon:LoadIconW(Some(hinst),PCWSTR(1usize as *const u16)).unwrap_or_default(),hCursor:LoadCursorW(None,IDC_ARROW).unwrap_or_default(),hbrBackground:CreateSolidBrush(COLORREF(0x0038302B)),lpszClassName:cls,..Default::default()});
+        let (ww,wh)=outer_size(WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),680,660);
+        let (x,y)=centered_rect(owner,ww,wh);let title=wide("Perfis — Lua Browser");
+        let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),cls,PCWSTR(title.as_ptr()),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,x,y,ww,wh,Some(owner),None,Some(hinst),None){Ok(h)=>h,Err(_)=>return};
+        dark_title(hwnd);scale_children(hwnd);let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);
+    }
+}
+
+fn profiles_refresh(hwnd: HWND) {
+    unsafe {
+        let lb = GetDlgItem(Some(hwnd), PF_LIST).unwrap_or_default();
+        if lb.is_invalid() { return; }
+        let _ = SendMessageW(lb, LB_RESETCONTENT, None, None);
+        let cur = store::current_profile_id();
+        let mut sel = 0usize;
+        for (i, p) in store::load_profiles().iter().enumerate() {
+            let estado = if p.id == cur { "em uso agora" } else { "favoritos, histórico, senhas e login separados" };
+            let wv = wide(&format!("{}\n{}", p.name, estado));
+            let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
+            if p.id == cur { sel = i; }
+        }
+        let _ = SendMessageW(lb, LB_SETCURSEL, Some(WPARAM(sel)), None);
+        profiles_fill_name(hwnd);
+    }
+}
+
+fn profiles_selected(hwnd: HWND) -> Option<store::Profile> {
+    unsafe {
+        let sel = SendMessageW(GetDlgItem(Some(hwnd), PF_LIST).unwrap_or_default(), LB_GETCURSEL, None, None).0 as i32;
+        if sel < 0 { return None; }
+        store::load_profiles().into_iter().nth(sel as usize)
+    }
+}
+
+fn profiles_fill_name(hwnd: HWND) {
+    if let Some(p) = profiles_selected(hwnd) {
+        unsafe {
+            let e = GetDlgItem(Some(hwnd), PF_NAME).unwrap_or_default();
+            if !e.is_invalid() {
+                let wv = wide(&p.name);
+                let _ = SetWindowTextW(e, PCWSTR(wv.as_ptr()));
+            }
+        }
+    }
+}
+
+fn pick_image_file(owner: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{FileOpenDialog,IFileOpenDialog,SIGDN_FILESYSPATH,FOS_FORCEFILESYSTEM};
+    unsafe{let dlg:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER).ok()?;let _=dlg.SetOptions(FOS_FORCEFILESYSTEM);let title=wide("Escolha a foto do perfil");let _=dlg.SetTitle(PCWSTR(title.as_ptr()));dlg.Show(Some(owner)).ok()?;let item=dlg.GetResult().ok()?;let pw=item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;let text=pw.to_string().ok();CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));text.map(std::path::PathBuf::from)}
+}
+
+unsafe extern "system" fn profiles_proc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
+ match msg{
+  WM_CREATE=>{
+   mk_title(hwnd,"Perfis","Cada perfil tem favoritos, histórico, senhas, extensões e login separados.");
+   let lb=match CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0),w!("LISTBOX"),PCWSTR::null(),
+     WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|LBS_NOTIFY as u32|WS_VSCROLL.0|LBS_NOINTEGRALHEIGHT as u32|LBS_OWNERDRAWFIXED as u32|LBS_HASSTRINGS as u32),
+     24,88,632,208,Some(hwnd),Some(HMENU(PF_LIST as usize as *mut core::ffi::c_void)),None,None){Ok(h)=>h,Err(_)=>return LRESULT(0)};
+   let _=SendMessageW(lb,LB_SETITEMHEIGHT,Some(WPARAM(0)),Some(LPARAM(sc(52) as isize)));
+   mk_button(hwnd,"Usar este perfil",902,rr(24,312,204,46));
+   mk_button(hwnd,"Adicionar perfil",903,rr(238,312,204,46));
+   mk_button(hwnd,"Conta Lua",907,rr(452,312,204,46));
+   mk_static(hwnd,"Nome do perfil selecionado (ou do novo perfil)",rr(24,376,632,22));
+   if let Ok(e)=CreateWindowExW(WINDOW_EX_STYLE(WS_EX_CLIENTEDGE.0),w!("EDIT"),PCWSTR::null(),
+     WINDOW_STYLE(WS_CHILD.0|WS_VISIBLE.0|ES_AUTOHSCROLL as u32),24,402,632,42,Some(hwnd),Some(HMENU(PF_NAME as usize as *mut core::ffi::c_void)),None,None){
+     let _=SendMessageW(e,WM_SETFONT,Some(WPARAM(make_font(13).0 as usize)),Some(LPARAM(1)));
+   }
+   mk_button(hwnd,"Salvar nome",906,rr(24,460,204,46));
+   mk_button(hwnd,"Escolher foto",904,rr(238,460,204,46));
+   mk_button(hwnd,"Trocar cor",905,rr(452,460,204,46));
+   mk_static(hwnd,"Adicionar perfil cria um perfil limpo e já abre nele. O perfil Principal continua com tudo que você já tem, sem apagar nem mover nada.",rr(24,522,632,44));
+   mk_button(hwnd,"Fechar",908,rr(452,574,204,46));
+   profiles_refresh(hwnd);
+   LRESULT(0)}
+  WM_COMMAND=>{
+   let id=(wp.0&0xFFFF)as i32;let notif=((wp.0>>16)&0xFFFF)as i32;
+   if id==PF_LIST&&notif==LBN_SELCHANGE as i32{profiles_fill_name(hwnd);return LRESULT(0);}
+   if id==PF_LIST&&notif==LBN_DBLCLK as i32{
+     if let Some(p)=profiles_selected(hwnd){let owner=owner_window(hwnd);let _=DestroyWindow(hwnd);switch_profile(owner,&p.id);}
+     return LRESULT(0);
+   }
+   match id{
+    902=>{if let Some(p)=profiles_selected(hwnd){let owner=owner_window(hwnd);let _=DestroyWindow(hwnd);switch_profile(owner,&p.id);}}
+    903=>{
+      let name=edit_text(hwnd,PF_NAME);
+      let count=store::load_profiles().len() as u32;
+      let p=store::create_profile(if name.trim().is_empty(){"Novo perfil"}else{name.trim()},count);
+      let owner=owner_window(hwnd);let _=DestroyWindow(hwnd);switch_profile(owner,&p.id);
+    }
+    904=>{
+      if let Some(p)=profiles_selected(hwnd){
+        if let Some(src)=pick_image_file(hwnd){
+          let ext=src.extension().map(|e|e.to_string_lossy().to_lowercase()).unwrap_or_default();
+          if ["png","jpg","jpeg","webp","bmp","gif","ico"].contains(&ext.as_str()){
+            let file=format!("avatar.{ext}");
+            if std::fs::copy(&src,store::profile_dir(&p.id).join(&file)).is_ok(){
+              store::update_profile(&p.id,&p.name,p.color,Some(&file));
+              profiles_refresh(hwnd);
+              let owner=owner_window(hwnd);
+              if let Some(b)=browser_ptr(owner){refresh_chrome(&mut *b);}
+            }else{
+              show_dark_message(hwnd,"Perfis — Lua Browser","Não consegui copiar a foto","Escolha outra imagem e tente de novo.",false);
+            }
+          }else{
+            show_dark_message(hwnd,"Perfis — Lua Browser","Imagem não aceita","Escolha uma foto PNG, JPG, WEBP, BMP, GIF ou ICO.",false);
+          }
+        }
+      }
+    }
+    905=>{
+      if let Some(p)=profiles_selected(hwnd){
+        store::update_profile(&p.id,&p.name,p.color+1,None);
+        profiles_refresh(hwnd);
+        let owner=owner_window(hwnd);
+        if let Some(b)=browser_ptr(owner){refresh_chrome(&mut *b);}
+      }
+    }
+    906=>{
+      if let Some(p)=profiles_selected(hwnd){
+        let name=edit_text(hwnd,PF_NAME);
+        if name.trim().is_empty(){
+          show_dark_message(hwnd,"Perfis — Lua Browser","Digite um nome","O perfil precisa de um nome para você reconhecer no topo.",false);
+        }else{
+          store::update_profile(&p.id,name.trim(),p.color,None);
+          profiles_refresh(hwnd);
+          let owner=owner_window(hwnd);
+          if p.id==store::current_profile_id(){
+            let t=wide(&profile_window_title());
+            let _=SetWindowTextW(owner,PCWSTR(t.as_ptr()));
+          }
+          if let Some(b)=browser_ptr(owner){refresh_chrome(&mut *b);}
+        }
+      }
+    }
+    907=>{open_account_window(owner_window(hwnd));}
+    908=>{let _=DestroyWindow(hwnd);}
+    _=>{}
+   }
+   LRESULT(0)}
+  WM_DRAWITEM=>{
+   let di=&*(lp.0 as *const DRAWITEMSTRUCT);
+   if di.CtlID==PF_LIST as u32{
+     draw_list_item(di);
+     if let Some(p)=store::load_profiles().into_iter().nth(di.itemID as usize){
+       let cx=di.rcItem.left+sc(30);let cy=(di.rcItem.top+di.rcItem.bottom)/2;
+       draw_profile_avatar(di.hDC,&p,cx,cy,sc(16));
+     }
+     LRESULT(1)
+   }else{
+     draw_pill_button(di,di.CtlID==902||di.CtlID==903);
+     LRESULT(1)
+   }
+  }
+  WM_ERASEBKGND=>themed_erase(hwnd,wp),
+  WM_CTLCOLOREDIT|WM_CTLCOLORSTATIC|WM_CTLCOLORLISTBOX|WM_CTLCOLORBTN=>themed_child(msg,wp,true).unwrap_or(LRESULT(0)),
+  _=>DefWindowProcW(hwnd,msg,wp,lp)
+ }
+}
+
 // ---------------------------------------------------------------- conta Lua
 const ACCOUNT_API:&str="https://luabrowser-conta.diegovansaviscabal.workers.dev";
 const AC_NAME:i32=60;const AC_EMAIL:i32=61;const AC_PASS:i32=62;const AC_CODE:i32=63;const AC_HIST:i32=64;
@@ -3988,7 +4207,7 @@ fn handle_click(hwnd: HWND, b: &mut Browser, l: &Layout, pt: POINT) {
             B_FAV => toggle_favorite(b),
             B_DL => open_list_window(hwnd, 2),
             B_EXT => open_extensions_window(hwnd),
-            B_PROFILE => open_account_window(hwnd),
+            B_PROFILE => open_profiles_window(hwnd),
             B_FAVOVER => show_favorites_overflow(hwnd, b),
             B_MENU => show_menu(hwnd, b),
             B_NEWTAB => b.open_tab("", false),
@@ -4136,7 +4355,7 @@ fn handle_hotkey(hwnd: HWND, b: &mut Browser, vk: u16, mods: u8) {
             x if x == VK_N.0 as u16 && shift => b.open_tab("", true),
             x if x == VK_N.0 as u16 => {
                 if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).arg("--nova-janela").spawn();
+                    let _ = std::process::Command::new(exe).arg("--nova-janela").arg(format!("--perfil={}", store::current_profile_id())).spawn();
                 }
             }
             x if x == VK_P.0 as u16 => tab::print_active(b),
@@ -5726,6 +5945,14 @@ fn migrate_brand_shortcuts() {
     }
 }
 
+/// Titulo da janela: principal sem sufixo; outro perfil mostra o nome,
+/// para a pessoa saber em qual perfil esta e a instancia unica achar
+/// a janela certa de cada perfil.
+fn profile_window_title() -> String {
+    let p = store::current_profile();
+    if p.id == store::PRINCIPAL_PROFILE { "Lua Browser".into() } else { format!("Lua Browser — {}", p.name) }
+}
+
 fn main() {
     // Nitidez: sem isto o Windows amplia a janela como imagem em escala
     // 125%/150% e icones/texto ficam borrados. PerMonitorV2 desenha na
@@ -5734,6 +5961,16 @@ fn main() {
     // o instalador abre o navegador com este argumento no fim da
     // instalacao; abertura comum e reinicio de atualizacao nao o trazem
     let args: Vec<String> = std::env::args().collect();
+    // Perfil deste processo, antes de qualquer leitura de dados:
+    // --perfil=<id> manda; sem ele, volta ao ultimo perfil usado.
+    // O principal continua na pasta de sempre, sem mover nada.
+    let profile_arg = args.iter().find_map(|a| a.strip_prefix("--perfil=").map(|v| v.to_string()));
+    let profile_id = match &profile_arg {
+        Some(id) => store::sanitize_profile_id(id),
+        None => store::last_profile_id(),
+    };
+    store::set_current_profile(&profile_id);
+    store::remember_last_profile(&profile_id);
     let post_install_arg = store::has_post_install_arg(args.iter().cloned());
     let new_window_arg = args.iter().any(|a| a == "--nova-janela");
     let url_arg = args.iter().skip(1).find(|a| {
@@ -5758,8 +5995,10 @@ fn main() {
         // instancia unica: se ja existe, traz a janela para frente
         let mutex_name = if new_window_arg {
             format!("LuaBrowserMutex-{}", std::process::id())
-        } else {
+        } else if profile_id == store::PRINCIPAL_PROFILE {
             "VelozBrowserMutex".to_string()
+        } else {
+            format!("LuaBrowserMutex-perfil-{profile_id}")
         };
         let mutex_w = wide(&mutex_name);
         let mtx = CreateMutexW(None, true, PCWSTR(mutex_w.as_ptr()));
@@ -5769,7 +6008,9 @@ fn main() {
                 // marcador pos-instalacao (ele vale na proxima abertura)
                 let _ = CloseHandle(h);
                 unsafe {
-                    if let Ok(existing) = FindWindowW(w!("VelozBrowserMain"), PCWSTR::null()) {
+                    let win_title = profile_window_title();
+                    let win_title_w = wide(&win_title);
+                    if let Ok(existing) = FindWindowW(w!("VelozBrowserMain"), PCWSTR(win_title_w.as_ptr())) {
                         if IsIconic(existing).as_bool() {
                             let _ = ShowWindow(existing, SW_RESTORE);
                         }
@@ -5808,7 +6049,7 @@ fn main() {
             return;
         }
 
-        let title = wide("Lua Browser");
+        let title = wide(&profile_window_title());
         // restaura tamanho/posicao salvos (se validos e ainda visiveis).
         // Se a posicao gravada nao aparece direito em nenhum monitor
         // (tela desconectada, valor antigo corrompido), abre centralizado.
