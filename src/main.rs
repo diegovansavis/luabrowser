@@ -40,6 +40,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -63,10 +64,10 @@ pub const WM_VZ_EXT_INSTALL: u32 = WM_APP + 17;
 pub const WM_VZ_EXT_READY: u32 = WM_APP + 18;
 
 const TAB_H: i32 = 46;
-const TOOL_H: i32 = 58;
+const TOOL_H: i32 = 50;
 const FAV_H: i32 = 38;
 const BTN: i32 = 38;
-const OMNI_H: i32 = 42;
+const OMNI_H: i32 = 34;
 const MIN_W: i32 = 860;
 const MIN_H: i32 = 540;
 const ID_EDIT: i32 = 100;
@@ -549,7 +550,7 @@ unsafe fn icon(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
 
 unsafe fn icon_raw(hdc: HDC, kind: u8, cx: i32, cy: i32, s: i32, color: COLORREF) {
     let u = s / 16; // unidade
-    let wpx = (u * 2).max(2);
+    let wpx = (u * 3 / 2).max(2); // traco ~1.5px final apos supersampling: nitido igual Chrome
     let p = pen_c(color, wpx);
     match kind {
         // seta voltar / avancar
@@ -1048,7 +1049,8 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
         // ---- barra de endereco em pílula
         let omni_focused = GetFocus() == GetDlgItem(Some(hwnd), ID_EDIT).unwrap_or_default();
         let ob = CreateSolidBrush(pal.field);
-        round_stroke(hdc, l.omni, 16, ob, pen_c(if omni_focused { pal.accent } else { pal.field_brd }, if omni_focused { 2 } else { 1 }));
+        // pilula completa igual Chrome: elipse do RoundRect = altura da barra
+        round_stroke(hdc, l.omni, OMNI_H, ob, pen_c(if omni_focused { pal.accent } else { pal.field_brd }, if omni_focused { 2 } else { 1 }));
         let _ = DeleteObject(ob.into());
 
         // cadeado / aviso dentro da barra (esquerda)
@@ -1071,7 +1073,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cy = (r.top + r.bottom) / 2;
             if hov == B_SHIELD as i32 {
                 let hb = CreateSolidBrush(pal.hover);
-                round_fill(hdc, *r, 9, hb);
+                round_fill(hdc, *r, OMNI_H - 6, hb);
                 let _ = DeleteObject(hb.into());
             }
             let n = b.active_tab().map(|t| adblock::blocked_count(t.id)).unwrap_or(0);
@@ -1089,7 +1091,7 @@ fn draw_chrome(hwnd: HWND, b: &Browser) {
             let cy = (r.top + r.bottom) / 2;
             if hov == B_FAV as i32 {
                 let hb = CreateSolidBrush(pal.hover);
-                round_fill(hdc, *r, 9, hb);
+                round_fill(hdc, *r, OMNI_H - 6, hb);
                 let _ = DeleteObject(hb.into());
             }
             let is_fav = b.active_tab().map(|t| !t.url.is_empty() && b.favs.iter().any(|f| f.url == t.url)).unwrap_or(false);
@@ -3903,7 +3905,7 @@ fn layout_controls(hwnd: HWND) {
             let h = l.edit.bottom - l.edit.top;
             let _ = SetWindowPos(e, None, l.edit.left, l.edit.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             // cantos arredondados no campo de endereco
-            let rgn = CreateRoundRectRgn(0, 0, w, h, 16, 16); {
+            let rgn = CreateRoundRectRgn(0, 0, w, h, h, h); {
                 let _ = SetWindowRgn(e, Some(rgn), true);
             }
         }
@@ -5576,6 +5578,10 @@ fn migrate_brand_shortcuts() {
 }
 
 fn main() {
+    // Nitidez: sem isto o Windows amplia a janela como imagem em escala
+    // 125%/150% e icones/texto ficam borrados. PerMonitorV2 desenha na
+    // resolucao real de cada monitor.
+    unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
     // o instalador abre o navegador com este argumento no fim da
     // instalacao; abertura comum e reinicio de atualizacao nao o trazem
     let args: Vec<String> = std::env::args().collect();

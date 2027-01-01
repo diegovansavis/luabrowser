@@ -1,2 +1,2 @@
-1. Ao logar num site, o Lua pergunta na janela bonita marinho e dourada se quer salvar usuário e senha, inclusive login em duas etapas e campo fixo na tela. A senha fica mascarada, protegida pelo Windows só neste PC e nunca entra no log.
-2. Correção do navegador padrão: leitura da escolha atual do Windows para HTTP e HTTPS, perguntando ao abrir se o Lua não for padrão e você não tiver clicado Não antes.
+1. Barra de endereço mais estreita e com bordas bem redondas, igual ao Chrome, mantendo a identidade marinho e dourada do Lua. Cadeado, escudo e estrela continuam alinhados dentro da barra.
+2. Ícones nítidos: o Lua agora reconhece a escala de cada monitor (DPI) e desenha na resolução real, sem o Windows ampliar a janela como imagem borrada. Traço dos ícones mais fino e definido, igual navegador de verdade.
