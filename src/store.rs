@@ -470,6 +470,13 @@ pub struct Settings {
     pub home: String,
     #[serde(default = "yes")]
     pub restore_session: bool,
+    /// Ao fechar o navegador: 0 = Perguntar (padrao), 1 = Fechar
+    /// todas as abas, 2 = Manter abas abertas. O valor que vale fica
+    /// tambem em close-mode.txt do perfil (ver load_close_tabs_mode),
+    /// para copia antiga das configuracoes em memoria nao desfazer a
+    /// escolha feita no aviso ou em outra janela do mesmo perfil.
+    #[serde(default)]
+    pub close_tabs_mode: i32,
     #[serde(default)]
     pub do_not_track: bool,
     #[serde(default)]
@@ -532,6 +539,7 @@ impl Default for Settings {
         Self {
             home: default_home(),
             restore_session: true,
+            close_tabs_mode: CLOSE_TABS_ASK,
             do_not_track: false,
             block_popups: false,
             win_x: 0,
@@ -563,7 +571,98 @@ impl Default for Settings {
 pub fn load_settings() -> Settings {
     let mut s: Settings = read_json("settings.json");
     s.show_favbar = true; // barra de favoritos sempre aberta (pedido do Diego)
+    if let Some(mode) = read_close_tabs_mode_file() {
+        s.close_tabs_mode = mode;
+    }
     s
+}
+
+// ------------------------------------------------- ao fechar o navegador
+// Pedido do Diego (2027-01-02): ao fechar, perguntar "Fechar todas as
+// abas?". Sim fecha tudo, nao pergunta mais e reabre no Google; Nao
+// fecha guardando as abas e pergunta de novo no proximo fechamento.
+// Em Configuracoes da para voltar para Perguntar ou escolher sempre
+// Fechar todas / sempre Manter. Vale separado por perfil, porque
+// settings.json, session.json e close-mode.txt vivem na pasta do
+// perfil (data_dir).
+
+pub const CLOSE_TABS_ASK: i32 = 0;
+pub const CLOSE_TABS_ALL: i32 = 1;
+pub const CLOSE_TABS_KEEP: i32 = 2;
+
+/// Valor fora da faixa (arquivo mexido na mao, versao futura) volta
+/// para Perguntar, nunca para fechar apagando sem avisar.
+pub fn normalize_close_tabs_mode(mode: i32) -> i32 {
+    match mode {
+        CLOSE_TABS_ALL | CLOSE_TABS_KEEP => mode,
+        _ => CLOSE_TABS_ASK,
+    }
+}
+
+fn read_close_tabs_mode_file() -> Option<i32> {
+    let text = fs::read_to_string(data_dir().join("close-mode.txt")).ok()?;
+    text.trim().parse::<i32>().ok().map(normalize_close_tabs_mode)
+}
+
+/// Modo que vale agora neste perfil, lido do disco na hora de fechar:
+/// outra janela do mesmo perfil pode ter clicado Sim e mudado para
+/// Fechar todas, e esta janela nao pode perguntar de novo nem
+/// desfazer a escolha com a copia velha em memoria.
+pub fn load_close_tabs_mode() -> i32 {
+    if let Some(mode) = read_close_tabs_mode_file() {
+        return mode;
+    }
+    let s: Settings = read_json("settings.json");
+    normalize_close_tabs_mode(s.close_tabs_mode)
+}
+
+pub fn save_close_tabs_mode(mode: i32) {
+    let mode = normalize_close_tabs_mode(mode);
+    let _ = fs::write(data_dir().join("close-mode.txt"), mode.to_string());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Mostrar o aviso "Fechar todas as abas?" (Sim/Nao/X).
+    Ask,
+    /// Fechar apagando a sessao guardada: reabre no Google/inicial.
+    ClearSession,
+    /// Fechar guardando as abas: reabre nas mesmas abas.
+    KeepSession,
+}
+
+/// Decisao de fechamento sem tocar em disco nem janela.
+/// `worth_asking` = existe aba normal de site que a pessoa perderia;
+/// so Google/pagina inicial/nova guia/anonima nao incomoda com aviso
+/// e fecha direto limpando a sessao (reabre no Google do mesmo jeito,
+/// sem ressuscitar sessao antiga). O modo nao muda nesse caso: com
+/// aba de site aberta, Perguntar continua perguntando.
+pub fn close_action(mode: i32, worth_asking: bool) -> CloseAction {
+    match normalize_close_tabs_mode(mode) {
+        CLOSE_TABS_ALL => CloseAction::ClearSession,
+        CLOSE_TABS_KEEP => CloseAction::KeepSession,
+        _ if worth_asking => CloseAction::Ask,
+        _ => CloseAction::ClearSession,
+    }
+}
+
+fn same_page(url: &str, page: &str) -> bool {
+    let a = url.trim().trim_end_matches('/');
+    let b = page.trim().trim_end_matches('/');
+    !a.is_empty() && a.eq_ignore_ascii_case(b)
+}
+
+/// Existe alguma aba que valha o aviso? Aba anonima nunca entra na
+/// sessao, entao nao conta; nova guia (url vazia), Google e a pagina
+/// inicial escolhida nao sao perda nenhuma ao fechar.
+pub fn tabs_worth_asking<'a>(tabs: impl IntoIterator<Item = (bool, &'a str)>, home: &str) -> bool {
+    let home = effective_home(home);
+    tabs.into_iter().any(|(private, url)| {
+        !private
+            && !url.trim().is_empty()
+            && !same_page(url, GOOGLE_HOME)
+            && !same_page(url, &home)
+    })
 }
 
 pub const IMPORT_PROMPT_VERSION: u32 = 5;
@@ -612,6 +711,14 @@ pub fn save_settings(s: &Settings) {
     // "Nunca mais mostrar" do navegador padrao tambem e monotonico:
     // copia antiga em memoria nao pode ressuscitar a pergunta.
     c.default_browser_prompt_never = c.default_browser_prompt_never || old.default_browser_prompt_never;
+    // O modo "ao fechar" que vale e o do close-mode.txt: salvar
+    // posicao da janela/tema com copia antiga em memoria nao pode
+    // desfazer o Sim do aviso nem a escolha de Configuracoes (quem
+    // muda o modo grava o arquivo antes de salvar as configuracoes).
+    if let Some(mode) = read_close_tabs_mode_file() {
+        c.close_tabs_mode = mode;
+    }
+    c.restore_session = normalize_close_tabs_mode(c.close_tabs_mode) != CLOSE_TABS_ALL;
     write_json("settings.json", &c);
 }
 
@@ -1319,6 +1426,14 @@ pub fn save_session(tabs: &[SessionTab], active: usize) {
     write_json("session.json", &Session { tabs: tabs.to_vec(), active });
 }
 
+/// Apaga as abas guardadas deste perfil (Sim no aviso / Fechar
+/// todas): a proxima abertura cai no Google/pagina inicial, sem
+/// ressuscitar sessao antiga. Favoritos, historico, senhas,
+/// extensoes e conta nao sao tocados.
+pub fn clear_session() {
+    write_json("session.json", &Session::default());
+}
+
 /// Marca de reinício por atualização: reabre as abas mesmo se a opção
 /// "abrir com as abas da última vez" estiver desligada.
 pub fn mark_update_restart() {
@@ -1483,6 +1598,41 @@ mod tests {
         );
         assert_eq!(effective_home("  "), GOOGLE_HOME);
         assert_eq!(Settings::default().home, GOOGLE_HOME);
+    }
+
+    #[test]
+    fn ao_fechar_perguntar_e_o_padrao_e_sim_nao_mudam_o_modo_certo() {
+        // quem atualiza e perfil novo comecam em Perguntar
+        assert_eq!(Settings::default().close_tabs_mode, CLOSE_TABS_ASK);
+        // Perguntar com aba de site: mostra o aviso
+        assert_eq!(close_action(CLOSE_TABS_ASK, true), CloseAction::Ask);
+        // Sim muda para Fechar todas: nunca mais pergunta, limpa sessao
+        assert_eq!(close_action(CLOSE_TABS_ALL, true), CloseAction::ClearSession);
+        assert_eq!(close_action(CLOSE_TABS_ALL, false), CloseAction::ClearSession);
+        // Manter nunca pergunta e sempre guarda as abas
+        assert_eq!(close_action(CLOSE_TABS_KEEP, true), CloseAction::KeepSession);
+        assert_eq!(close_action(CLOSE_TABS_KEEP, false), CloseAction::KeepSession);
+        // valor invalido volta para Perguntar, nunca apaga sem avisar
+        assert_eq!(normalize_close_tabs_mode(99), CLOSE_TABS_ASK);
+        assert_eq!(close_action(99, true), CloseAction::Ask);
+    }
+
+    #[test]
+    fn ao_fechar_so_google_ou_anonima_nao_incomoda_com_aviso() {
+        // so Google, nova guia e anonima: nada a perder, fecha direto
+        assert!(!tabs_worth_asking(
+            [(false, "https://www.google.com/"), (false, ""), (true, "https://example.com/")],
+            GOOGLE_HOME
+        ));
+        assert_eq!(close_action(CLOSE_TABS_ASK, false), CloseAction::ClearSession);
+        // qualquer aba normal de site faz perguntar
+        assert!(tabs_worth_asking(
+            [(false, "https://www.google.com"), (false, "https://example.com/pagina")],
+            GOOGLE_HOME
+        ));
+        // pagina inicial escolhida tambem nao e perda
+        assert!(!tabs_worth_asking([(false, "https://example.com/")], "https://example.com"));
+        assert!(tabs_worth_asking([(false, "https://example.com/outra")], "https://example.com"));
     }
 
     #[test]

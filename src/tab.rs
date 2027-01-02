@@ -174,6 +174,10 @@ pub struct Browser {
     pub next_id: usize,
     pub settings: store::Settings,
     pub favs: Vec<store::Favorite>,
+    /// Trocar de perfil fecha esta janela sem o aviso "Fechar todas
+    /// as abas?": nao e fechar o navegador, e o modo do perfil vale
+    /// em silencio (Manter/Perguntar guarda, Fechar todas limpa).
+    pub skip_close_prompt: bool,
 }
 
 impl Browser {
@@ -190,6 +194,7 @@ impl Browser {
             next_id: 1,
             settings,
             favs: store::load_favorites(),
+            skip_close_prompt: false,
         })
     }
 
@@ -539,9 +544,23 @@ impl Browser {
         self.tabs.iter().any(|t| t.private)
     }
 
-    /// Fecha tudo e salva sessao. Chamado no WM_CLOSE/WM_DESTROY.
-    pub fn shutdown(&mut self) {
-        self.save_state(self.settings.restore_session);
+    /// Existe aba normal de site que o aviso precisa proteger?
+    pub fn tabs_worth_asking(&self) -> bool {
+        store::tabs_worth_asking(
+            self.tabs.iter().map(|t| (t.private, t.url.as_str())),
+            &self.settings.home,
+        )
+    }
+
+    /// Fecha tudo. `save_tabs` true guarda as abas para reabrir
+    /// nelas (Nao no aviso / Manter); false apaga a sessao guardada
+    /// deste perfil (Sim / Fechar todas) e a proxima abertura cai
+    /// no Google. Aba anonima nunca e salva, nos dois casos.
+    pub fn shutdown_with(&mut self, save_tabs: bool) {
+        self.save_state(save_tabs);
+        if !save_tabs {
+            store::clear_session();
+        }
         if let Some(e) = self.env_private.take() {
             drop(e);
             let d = store::data_dir().join("webview2-udf-inprivate");

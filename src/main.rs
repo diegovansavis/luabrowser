@@ -2286,7 +2286,9 @@ fn handle_menu_cmd(hwnd: HWND, b: &mut Browser, cmd: i32) {
                 "", false, "Cancelar", "Apagar", "!", false);
             if apagar { clear_data(b, true); }
         }
-        30 => unsafe { let _ = DestroyWindow(hwnd); },
+        // Sair passa pelo mesmo fechamento do X/Alt+F4: aviso
+        // "Fechar todas as abas?" e sessao guardada ou limpa
+        30 => unsafe { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); },
         c if (1000..7000).contains(&c) => {
             let idx = (c % 1000) as usize;
             match c / 1000 {
@@ -3275,7 +3277,14 @@ fn switch_profile(owner: HWND, id: &str) {
     store::remember_last_profile(&id);
     if let Ok(exe) = std::env::current_exe() {
         if std::process::Command::new(exe).arg(format!("--perfil={id}")).spawn().is_ok() {
-            unsafe { let _ = PostMessageW(Some(owner), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+            // trocar de perfil nao e fechar o navegador: sem aviso,
+            // o modo deste perfil vale em silencio
+            unsafe {
+                if let Some(b) = browser_ptr(owner) {
+                    (*b).skip_close_prompt = true;
+                }
+                let _ = PostMessageW(Some(owner), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
         }
     }
 }
@@ -3538,7 +3547,9 @@ fn mk_check_at(hwnd:HWND,label:&str,id:i32,x:i32,y:i32,val:bool)->i32{unsafe{let
 // ---------------------------------------------------------------- settings
 
 const ID_HOME: i32 = 10;
-const ID_RESTORE: i32 = 11;
+const ID_CLOSE_ASK: i32 = 44;
+const ID_CLOSE_ALL: i32 = 45;
+const ID_CLOSE_KEEP: i32 = 46;
 const ID_DNT: i32 = 12;
 const ID_POPUPS: i32 = 13;
 const ID_SEARCH: i32 = 30;
@@ -3658,15 +3669,31 @@ fn open_settings_window(owner: HWND) {
         for (i, (id, label, on)) in [(ID_TH0, "Seguir o Windows", s.theme == 0), (ID_TH1, "Claro", s.theme == 1), (ID_TH2, "Escuro", s.theme == 2)].iter().enumerate() {
             let wvl = wide(label);
             if let Ok(cb) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("BUTTON"), PCWSTR(wvl.as_ptr()),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTORADIOBUTTON as u32 | WS_GROUP.0), 28 + i as i32 * 214, y, 196, 28,
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTORADIOBUTTON as u32 | if i == 0 { WS_GROUP.0 } else { 0 }), 28 + i as i32 * 214, y, 196, 28,
                 Some(hwnd), Some(HMENU(*id as usize as *mut core::ffi::c_void)), None, None) {
                 let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM((if *on { BST_CHECKED.0 } else { BST_UNCHECKED.0 }) as usize)), None);
                 let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
             }
         }
         y += 44;
-        let checks: [(&str, i32, bool); 7] = [
-            ("Restaurar abas ao abrir", ID_RESTORE, s.restore_session),
+        mk_static(hwnd, "Ao fechar o navegador", rr(28, y, 400, 22));
+        y += 28;
+        let close_mode = store::normalize_close_tabs_mode(s.close_tabs_mode);
+        for (i, (id, label, on)) in [
+            (ID_CLOSE_ASK, "Perguntar", close_mode == store::CLOSE_TABS_ASK),
+            (ID_CLOSE_ALL, "Fechar todas as abas", close_mode == store::CLOSE_TABS_ALL),
+            (ID_CLOSE_KEEP, "Manter abas abertas", close_mode == store::CLOSE_TABS_KEEP),
+        ].iter().enumerate() {
+            let wvl = wide(label);
+            if let Ok(cb) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("BUTTON"), PCWSTR(wvl.as_ptr()),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTORADIOBUTTON as u32 | if i == 0 { WS_GROUP.0 } else { 0 }), 28 + i as i32 * 214, y, 196, 28,
+                Some(hwnd), Some(HMENU(*id as usize as *mut core::ffi::c_void)), None, None) {
+                let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM((if *on { BST_CHECKED.0 } else { BST_UNCHECKED.0 }) as usize)), None);
+                let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
+            }
+        }
+        y += 44;
+        let checks: [(&str, i32, bool); 6] = [
             ("Não rastrear (privacidade)", ID_DNT, s.do_not_track),
             ("Bloquear pop-ups", ID_POPUPS, s.block_popups),
             ("Mostrar barra de favoritos", ID_FAVBAR, s.show_favbar),
@@ -3679,13 +3706,13 @@ fn open_settings_window(owner: HWND) {
             let yy = y + (i / 2) as i32 * 36;
             let wvl = wide(label);
             if let Ok(cb) = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("BUTTON"), PCWSTR(wvl.as_ptr()),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTOCHECKBOX as u32), x, yy, 310, 28,
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTOCHECKBOX as u32 | if i == 0 { WS_GROUP.0 } else { 0 }), x, yy, 310, 28,
                 Some(hwnd), Some(HMENU(*id as usize as *mut core::ffi::c_void)), None, None) {
                 let _ = SendMessageW(cb, BM_SETCHECK, Some(WPARAM((if *val { BST_CHECKED.0 } else { BST_UNCHECKED.0 }) as usize)), None);
                 let _ = SendMessageW(cb, WM_SETFONT, Some(WPARAM(make_font(12).0 as usize)), Some(LPARAM(1)));
             }
         }
-        y += 4 * 36 + 18;
+        y += 3 * 36 + 18;
         mk_button(hwnd, "Salvar", ID_SAVE, rr(28, y, 200, 48));
         mk_button(hwnd, "Cancelar", ID_CANCEL, rr(240, y, 200, 48));
         mk_button(hwnd, "Limpar cookies e cache", ID_CLEARDATA, rr(452, y, 200, 48));
@@ -3719,7 +3746,17 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     if let Ok(z) = edit_text(hwnd, ID_ZOOMDEF).parse::<f64>() {
                         if z > 0.0 { s.zoom_default = (z / 100.0).clamp(0.25, 5.0); }
                     }
-                    s.restore_session = check_val(hwnd, ID_RESTORE);
+                    s.close_tabs_mode = if check_val(hwnd, ID_CLOSE_ALL) {
+                        store::CLOSE_TABS_ALL
+                    } else if check_val(hwnd, ID_CLOSE_KEEP) {
+                        store::CLOSE_TABS_KEEP
+                    } else {
+                        store::CLOSE_TABS_ASK
+                    };
+                    s.restore_session = s.close_tabs_mode != store::CLOSE_TABS_ALL;
+                    // grava o modo antes das configuracoes: e ele que
+                    // vale no fechamento, mesmo com outra janela aberta
+                    store::save_close_tabs_mode(s.close_tabs_mode);
                     s.do_not_track = check_val(hwnd, ID_DNT);
                     s.block_popups = check_val(hwnd, ID_POPUPS);
                     s.show_favbar = check_val(hwnd, ID_FAVBAR);
@@ -4812,6 +4849,10 @@ struct PermissionDlgModel {
     result: Option<(bool, bool)>, // (permitir, lembrar)
     seal: &'static str,
     body_h: i32,
+    /// Aviso de fechar: X/Esc cancela (navegador continua aberto),
+    /// diferente do botao Nao. Nos outros avisos X/Esc bloqueia.
+    cancel_distinct: bool,
+    cancelled: bool,
 }
 
 fn draw_permission_button(di: &DRAWITEMSTRUCT, primary: bool) {
@@ -4878,6 +4919,19 @@ unsafe fn finish_permission(hwnd: HWND, allow: bool) {
         }
     }
     let _ = DestroyWindow(hwnd);
+}
+
+unsafe fn close_permission_dialog(hwnd: HWND) {
+    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if p != 0 {
+        let model = &mut *(p as *mut PermissionDlgModel);
+        if model.cancel_distinct && model.result.is_none() {
+            model.cancelled = true;
+            let _ = DestroyWindow(hwnd);
+            return;
+        }
+    }
+    finish_permission(hwnd, false);
 }
 
 unsafe extern "system" fn permission_dlg_proc(
@@ -4952,13 +5006,16 @@ unsafe extern "system" fn permission_dlg_proc(
             match (wp.0 & 0xffff) as i32 {
                 ID_PERM_ALLOW => finish_permission(hwnd, true),
                 ID_PERM_BLOCK => finish_permission(hwnd, false),
+                // Esc vira IDCANCEL no IsDialogMessage
+                2 => close_permission_dialog(hwnd),
                 _ => {}
             }
             LRESULT(0)
         }
-        // fechar no X ou Esc bloqueia (nunca libera por engano)
+        // fechar no X ou Esc bloqueia (nunca libera por engano);
+        // no aviso de fechar, X/Esc cancela e o navegador fica aberto
         WM_CLOSE => {
-            finish_permission(hwnd, false);
+            close_permission_dialog(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -5005,6 +5062,31 @@ fn show_dark_message(owner: HWND, window_title: &str, heading: &str, body: &str,
 fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
     checkbox_label: &str, checkbox_checked: bool, block_label: &str, allow_label: &str,
     seal: &'static str, single_button: bool) -> (bool, bool) {
+    let (allow, remember, _cancelled) = ask_dark_dialog_ex(
+        owner, window_title, heading, body, checkbox_label, checkbox_checked,
+        block_label, allow_label, seal, single_button, false,
+    );
+    (allow, remember)
+}
+
+/// Aviso "Fechar todas as abas?" ao fechar o navegador.
+/// Some(true) = Sim, Some(false) = Nao, None = X/Esc (cancela o
+/// fechamento). Botoes Sim/Nao grandes em pilula, mesmo tamanho;
+/// foco inicial no Nao, Enter sem querer guarda as abas.
+fn ask_close_tabs(owner: HWND) -> Option<bool> {
+    let (sim, _remember, cancelled) = ask_dark_dialog_ex(
+        owner,
+        "Fechar o Lua Browser",
+        "Fechar todas as abas?",
+        "Sim fecha tudo e abre no Google da próxima vez, sem perguntar de novo.\r\nNão fecha guardando as abas, para reabrir nelas.\r\nDá para mudar depois em Configurações, em \"Ao fechar o navegador\".",
+        "", false, "Não", "Sim", "?", false, true,
+    );
+    if cancelled { None } else { Some(sim) }
+}
+
+fn ask_dark_dialog_ex(owner: HWND, window_title: &str, heading: &str, body: &str,
+    checkbox_label: &str, checkbox_checked: bool, block_label: &str, allow_label: &str,
+    seal: &'static str, single_button: bool, cancel_distinct: bool) -> (bool, bool, bool) {
     unsafe {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -5044,6 +5126,8 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
             result: None,
             seal,
             body_h,
+            cancel_distinct,
+            cancelled: false,
         }));
         let title = wide(window_title);
         let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -5064,7 +5148,9 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
             Ok(d) => d,
             Err(_) => {
                 drop(Box::from_raw(model));
-                return (false, false);
+                // janela nao abriu: no aviso de fechar, cancela o
+                // fechamento em vez de apagar aba sem a pessoa ver
+                return (false, false, cancel_distinct);
             }
         };
 
@@ -5146,9 +5232,10 @@ fn ask_dark_dialog(owner: HWND, window_title: &str, heading: &str, body: &str,
                 DispatchMessageW(&msg);
             }
         }
-        let result = (*model).result.unwrap_or((false, false));
+        let (allow, remember) = (*model).result.unwrap_or((false, false));
+        let cancelled = (*model).cancelled;
         drop(Box::from_raw(model));
-        result
+        (allow, remember, cancelled)
     }
 }
 
@@ -5688,7 +5775,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_VZ_CLOSE_TAB => {
             if wp.0 == usize::MAX {
-                unsafe { let _ = DestroyWindow(hwnd); }
+                // fechar a janela inteira passa pelo WM_CLOSE normal
+                unsafe { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
             } else if let Some(p) = browser_ptr(hwnd) {
                 (*p).close_tab(wp.0);
             }
@@ -5741,10 +5829,49 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_CLOSE => {
-            if let Some(p) = browser_ptr(hwnd) {
-                (*p).shutdown();
+            // Ao fechar o navegador (X, Alt+F4, menu Sair): o modo
+            // do perfil decide. Perguntar mostra o aviso Sim/Nao/X;
+            // Fechar todas limpa a sessao e reabre no Google; Manter
+            // guarda as abas. O modo e lido do disco na hora, para
+            // outra janela do mesmo perfil nao perguntar de novo
+            // depois do Sim. Trocar de perfil nao pergunta.
+            static CLOSE_PROMPT_OPEN: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if CLOSE_PROMPT_OPEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return LRESULT(0);
             }
-            let _ = DestroyWindow(hwnd);
+            let mut close_now = true;
+            if let Some(p) = browser_ptr(hwnd) {
+                let b = &mut *p;
+                let mode = store::load_close_tabs_mode();
+                b.settings.close_tabs_mode = mode;
+                if b.skip_close_prompt {
+                    b.shutdown_with(mode != store::CLOSE_TABS_ALL);
+                } else {
+                    match store::close_action(mode, b.tabs_worth_asking()) {
+                        store::CloseAction::Ask => match ask_close_tabs(hwnd) {
+                            // X/Esc: cancela, navegador continua aberto
+                            None => close_now = false,
+                            // Sim: fecha tudo, nao pergunta mais,
+                            // reabre no Google
+                            Some(true) => {
+                                store::save_close_tabs_mode(store::CLOSE_TABS_ALL);
+                                b.settings.close_tabs_mode = store::CLOSE_TABS_ALL;
+                                b.shutdown_with(false);
+                            }
+                            // Nao: fecha guardando as abas, modo
+                            // continua Perguntar
+                            Some(false) => b.shutdown_with(true),
+                        },
+                        store::CloseAction::ClearSession => b.shutdown_with(false),
+                        store::CloseAction::KeepSession => b.shutdown_with(true),
+                    }
+                }
+            }
+            CLOSE_PROMPT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            if close_now {
+                let _ = DestroyWindow(hwnd);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -6146,7 +6273,12 @@ fn main() {
         } else { match store::startup_action(
             post_install,
             update_restart,
-            (*bptr).settings.restore_session,
+            // Perguntar/Manter restauram as abas guardadas; Fechar
+            // todas abre no Google/inicial mesmo se sobrou sessao de
+            // um fechamento anormal. Reinicio de atualizacao sempre
+            // restaura, para atualizar nao perder as abas.
+            store::normalize_close_tabs_mode((*bptr).settings.close_tabs_mode)
+                != store::CLOSE_TABS_ALL,
             !sess.tabs.is_empty(),
             &(*bptr).settings.home.clone(),
         ) {
