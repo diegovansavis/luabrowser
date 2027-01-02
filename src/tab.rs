@@ -672,6 +672,30 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 let mut p = PWSTR::null();
                 if unsafe { args.Uri(&mut p) }.is_ok() { uri = take_pwstr(p); }
             }
+            // Mister ativado: link direto de arquivo e interceptado
+            // ANTES de a navegacao virar aba/pagina preta. Cancela a
+            // navegacao e entrega uma vez so ao Mister; se ele nao
+            // estiver no PC, nao cancela e o Lua baixa normalmente
+            // pelo DownloadStarting (reserva, uma vez so).
+            if is_direct_download_url(&uri) && mister_enabled() {
+                let name = suggested_name(&uri, "");
+                if claim_download(&uri, &name) {
+                    // ja entregue neste clique (repeticao do motor)
+                    if let Some(args) = &a { let _ = unsafe { args.SetCancel(true) }; }
+                    return Ok(());
+                }
+                if hand_to_mister(&uri, &name) {
+                    mark_download_claimed(&uri, &name);
+                    if let Some(args) = &a { let _ = unsafe { args.SetCancel(true) }; }
+                    if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+                        t.loading = false;
+                        t.retry_url.clear();
+                        t.retry_count = 0;
+                    }
+                    crate::refresh_chrome(b);
+                    return Ok(());
+                }
+            }
             if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
                 if nav_id != 0 { t.nav_id = nav_id; }
                 if is_direct_download_url(&uri) {
@@ -932,7 +956,7 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
 
     // NewWindowRequested -> nova aba (ou bloqueia popup)
     {
-        let h = NewWindowRequestedEventHandler::create(Box::new(move |_s: Option<ICoreWebView2>, args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
+        let h = NewWindowRequestedEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
             let Some(a) = args else { return Ok(()) };
             let mut user = BOOL(0);
             let _ = unsafe { a.IsUserInitiated(&mut user) };
@@ -942,6 +966,22 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
             let url = if unsafe { a.Uri(&mut p) }.is_ok() { take_pwstr(p) } else { String::new() };
             if block {
                 let _ = unsafe { a.SetHandled(true) };
+            } else if is_direct_download_url(&url) {
+                // Link de arquivo em nova janela (target=_blank do
+                // GitHub): nunca abre aba preta vazia. Mister
+                // ativado recebe aqui, uma vez so; sem Mister, o
+                // download comeca na aba atual (a pagina fica) e o
+                // DownloadStarting baixa uma vez so.
+                let _ = unsafe { a.SetHandled(true) };
+                let name = suggested_name(&url, "");
+                if mister_enabled() && !claim_download(&url, &name) && hand_to_mister(&url, &name) {
+                    mark_download_claimed(&url, &name);
+                } else if !claim_download(&url, &name) {
+                    if let Some(w) = &sender {
+                        let v = wide(&url);
+                        let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+                    }
+                }
             } else if !url.is_empty() {
                 let priv_ = b.tabs.iter().find(|t| t.id == id).map(|t| t.private).unwrap_or(false);
                 crate::post_open_tab(b.hwnd, &url, priv_);
@@ -977,23 +1017,29 @@ fn wire_events(webview: &ICoreWebView2, id: usize, bptr: usize) {
                 let mut cp = PWSTR::null();
                 let cd = if unsafe { op.ContentDisposition(&mut cp) }.is_ok() { take_pwstr(cp) } else { String::new() };
                 let name = suggested_name(&uri, &cd);
-                // Trava anti-loop: o mesmo arquivo comecando de novo
-                // em poucos segundos e repeticao do motor/retry, nao
-                // clique novo. Cancela o duplicado sem apagar nada e
-                // sem criar outro "(1)", "(2)" na pasta Downloads.
-                if download_started_recently(&name) {
+                // Trava anti-duplicado: o mesmo endereco+arquivo
+                // comecando de novo em poucos segundos e repeticao
+                // do motor/retry, nao clique novo. Cancela sem
+                // apagar nada e sem criar outro "(1)", "(2)".
+                if claim_download(&uri, &name) {
                     let _ = unsafe { a.SetCancel(true) };
                     let _ = unsafe { a.SetHandled(true) };
+                    close_empty_download_tab(bptr, id, &sender);
                     return Ok(());
                 }
-                // Mister ativado: entrega para ele abrir a janela dele
-                // igual no Chrome. Se ele nao estiver no PC ou nao
+                // Mister ativado: TODO download que o motor comecou
+                // vai para ele, sem exigir extensao na URL final
+                // (o GitHub redireciona e o nome real vem no
+                // cabecalho). Se ele nao estiver no PC ou nao
                 // abrir, o Lua baixa normalmente aqui embaixo.
-                if mister_enabled() && is_direct_download_url(&uri) && hand_to_mister(&uri, &name) {
+                if mister_enabled() && hand_to_mister(&uri, &name) {
+                    mark_download_claimed(&uri, &name);
                     let _ = unsafe { a.SetCancel(true) };
                     let _ = unsafe { a.SetHandled(true) };
+                    close_empty_download_tab(bptr, id, &sender);
                     return Ok(());
                 }
+                mark_download_claimed(&uri, &name);
                 let dest = unique_path(&store::downloads_dir().join(&name));
                 let dstr = dest.to_string_lossy().to_string();
                 let v = wide(&dstr);
@@ -1301,19 +1347,63 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-fn download_started_recently(name: &str) -> bool {
-    let key = name.to_lowercase();
+fn download_key(uri: &str, name: &str) -> String {
+    format!("{}|{}", uri.trim().to_lowercase(), name.to_lowercase())
+}
+
+/// true = este endereco+arquivo ja foi entregue/baixado neste
+/// clique (janela curta). Nao marca: quem entrega marca depois
+/// do sucesso, para a reserva do Lua nao ficar bloqueada.
+fn claim_download(uri: &str, name: &str) -> bool {
+    let key = download_key(uri, name);
     DL_RECENT.with(|m| {
         let mut map = m.borrow_mut();
         let now = std::time::Instant::now();
-        map.retain(|_, at| now.duration_since(*at).as_secs() < 20);
-        if map.contains_key(&key) {
-            true
-        } else {
-            map.insert(key, now);
-            false
-        }
+        map.retain(|_, at| now.duration_since(*at).as_secs() < 15);
+        map.contains_key(&key)
     })
+}
+
+fn mark_download_claimed(uri: &str, name: &str) {
+    let key = download_key(uri, name);
+    DL_RECENT.with(|m| {
+        m.borrow_mut().insert(key, std::time::Instant::now());
+    });
+}
+
+/// Aba aberta so para baixar (sem pagina anterior) nao fica preta
+/// vazia: fecha se ha outra aba; se e a unica, volta a nova guia.
+fn close_empty_download_tab(bptr: usize, id: usize, sender: &Option<ICoreWebView2>) {
+    let b = unsafe { &mut *(bptr as *mut Browser) };
+    if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+        t.loading = false;
+        t.retry_url.clear();
+        t.retry_count = 0;
+        t.retry_gen = t.retry_gen.wrapping_add(1);
+        if !t.download_prev_url.is_empty() {
+            t.url = t.download_prev_url.clone();
+        }
+        if !t.download_prev_title.is_empty() {
+            t.title = t.download_prev_title.clone();
+        }
+        t.download_nav_id = 0;
+    }
+    let empty = b.tabs.iter().find(|t| t.id == id)
+        .map(|t| t.download_prev_url.is_empty()).unwrap_or(false);
+    if empty && b.tabs.len() > 1 {
+        crate::post_close_tab(b.hwnd, id);
+    } else if empty {
+        if let Some(t) = b.tabs.iter_mut().find(|t| t.id == id) {
+            t.url.clear();
+            t.title = "Nova aba".into();
+        }
+        if let Some(w) = sender {
+            let ntp = b.newtab_url();
+            let v = wide(&ntp);
+            let _ = unsafe { w.Navigate(PCWSTR(v.as_ptr())) };
+        }
+    }
+    crate::refresh_chrome(b);
 }
 
 fn percent_decode(s: &str) -> String {
@@ -1426,7 +1516,7 @@ fn unique_path(p: &std::path::Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod download_name_tests {
-    use super::{is_direct_download_url, suggested_name};
+    use super::{claim_download, is_direct_download_url, mark_download_claimed, suggested_name};
 
     #[test]
     fn link_direto_exe_e_download_nao_pagina() {
@@ -1436,6 +1526,16 @@ mod download_name_tests {
         assert!(!is_direct_download_url("https://site.example/pagina.html"));
         assert!(!is_direct_download_url("https://www.google.com/"));
         assert!(!is_direct_download_url("https://site.example/video.mp4"));
+    }
+
+    #[test]
+    fn mesmo_download_nao_entrega_duas_vezes() {
+        let uri = "https://github.com/x/y/releases/latest/download/Setup.exe";
+        assert!(!claim_download(uri, "Setup.exe"));
+        mark_download_claimed(uri, "Setup.exe");
+        assert!(claim_download(uri, "Setup.exe"));
+        // outro endereco com o mesmo nome e clique novo, nao duplicado
+        assert!(!claim_download("https://outro.example/Setup.exe", "Setup.exe"));
     }
 
     #[test]
@@ -1531,33 +1631,184 @@ fn list_extensions_raw(b: &Browser) -> Vec<ExtInfo> {
 
 static MISTER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn mister_enabled() -> bool {
-    MISTER_ENABLED.load(std::sync::atomic::Ordering::SeqCst)
+/// O estado da extensao do Mister fica guardado no perfil. Sem
+/// isto a flag so ligava depois de abrir a janela Extensoes: na
+/// abertura do Lua a lista de extensoes ainda nao tinha voltado
+/// do motor, a flag ficava desligada e o Lua baixava sozinho
+/// mesmo com o Mister ativado. Guardado, vale desde o 1o clique
+/// e cada perfil tem o seu.
+fn mister_flag_path() -> std::path::PathBuf {
+    store::data_dir().join("mister-enabled.txt")
 }
 
-/// URL do popup declarado no manifest da extensao instalada pelo Lua
-/// (action.default_popup / browser_action.default_popup). Abre numa
-/// aba do proprio Lua, igual pagina da extensao.
-pub fn extension_popup_url(id: &str) -> Option<String> {
-    let manifest = store::data_dir().join("extensions-store").join(id).join("manifest.json");
-    let text = std::fs::read_to_string(manifest).ok()?;
+fn set_mister_flag(on: bool) {
+    MISTER_ENABLED.store(on, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::fs::write(mister_flag_path(), if on { "1" } else { "0" });
+}
+
+fn refresh_mister_flag(all: &[ExtInfo]) {
+    set_mister_flag(all.iter().any(|e| e.enabled && e.name.to_lowercase().contains("mister")));
+}
+
+pub fn mister_enabled() -> bool {
+    if MISTER_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
+    std::fs::read_to_string(mister_flag_path()).map(|t| t.trim() == "1").unwrap_or(false)
+}
+
+/// Popup declarado no manifest (action/browser_action
+/// default_popup, side_panel ou pagina de opcoes).
+fn popup_from_manifest(folder: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join("manifest.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let popup = v.get("action").and_then(|a| a.get("default_popup"))
         .or_else(|| v.get("browser_action").and_then(|a| a.get("default_popup")))
         .or_else(|| v.get("side_panel").and_then(|a| a.get("default_path")))
+        .or_else(|| v.get("options_ui").and_then(|a| a.get("page")))
+        .or_else(|| v.get("options_page"))
         .and_then(|x| x.as_str())?;
-    let popup = popup.trim_start_matches('/');
+    let popup = popup.trim().trim_start_matches('/');
     if popup.is_empty() { return None; }
-    Some(format!("chrome-extension://{id}/{popup}"))
+    Some(popup.to_string())
+}
+
+fn manifest_name_matches(folder: &std::path::Path, name: &str) -> bool {
+    if name.trim().is_empty() { return false; }
+    let found = crate::webstore::manifest_name(folder).to_lowercase();
+    let wanted = name.trim().to_lowercase();
+    found == wanted || found.contains(&wanted) || wanted.contains(&found)
+}
+
+/// Pastas de extensao instaladas de pasta descompactada ficam
+/// guardadas (id -> pasta) para o popup achar o manifest depois.
+fn extension_folders_path() -> std::path::PathBuf {
+    store::data_dir().join("extensions-folders.json")
+}
+
+fn save_extension_folder(id: &str, folder: &std::path::Path) {
+    let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(extension_folders_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    map.insert(id.to_string(), serde_json::Value::String(folder.to_string_lossy().to_string()));
+    let _ = std::fs::write(extension_folders_path(), serde_json::Value::Object(map).to_string());
+}
+
+fn saved_extension_folder(id: &str) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(extension_folders_path()).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let path = v.get(id)?.as_str()?;
+    let p = std::path::PathBuf::from(path);
+    if p.join("manifest.json").is_file() { Some(p) } else { None }
+}
+
+/// URL do popup da extensao instalada. Procura o manifest em
+/// todos os lugares reais: pasta da loja pelo id, pasta guardada
+/// na instalacao de pasta, pastas da loja com o mesmo nome e a
+/// pasta Extensions do perfil do motor. Antes so olhava
+/// extensions-store/<id>: extensao instalada de pasta (ou com id
+/// do motor diferente do id da loja) dizia "sem popup" mesmo
+/// tendo janelinha, e o Mister ficava inutilizavel.
+pub fn extension_popup_url(id: &str, name: &str) -> Option<String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    candidates.push(store::data_dir().join("extensions-store").join(id));
+    if let Some(p) = saved_extension_folder(id) {
+        candidates.push(p);
+    }
+    if let Ok(entries) = std::fs::read_dir(store::data_dir().join("extensions-store")) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() && manifest_name_matches(&path, name) {
+                candidates.push(path);
+            }
+        }
+    }
+    // perfil do motor: webview2-udf/**/Extensions/<id>/<versao>/
+    fn scan_extensions(dir: &std::path::Path, id: &str, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+        if depth == 0 { return; }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if !path.is_dir() { continue; }
+                if path.file_name().map(|n| n == "Extensions").unwrap_or(false) {
+                    let ext_dir = path.join(id);
+                    if let Ok(versions) = std::fs::read_dir(&ext_dir) {
+                        for v in versions.flatten() {
+                            if v.path().join("manifest.json").is_file() {
+                                out.push(v.path());
+                            }
+                        }
+                    }
+                    if ext_dir.join("manifest.json").is_file() {
+                        out.push(ext_dir);
+                    }
+                } else {
+                    scan_extensions(&path, id, depth - 1, out);
+                }
+            }
+        }
+    }
+    scan_extensions(&store::data_dir().join("webview2-udf"), id, 4, &mut candidates);
+    for folder in candidates {
+        if let Some(popup) = popup_from_manifest(&folder) {
+            return Some(format!("chrome-extension://{id}/{popup}"));
+        }
+    }
+    None
+}
+
+fn reg_app_path(exe_name: &str) -> Option<std::path::PathBuf> {
+    unsafe {
+        use windows::Win32::System::Registry::*;
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let path = wide(&format!(
+                r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+            ));
+            let mut buf = [0u16; 1024];
+            let mut sz = (buf.len() * 2) as u32;
+            let r = RegGetValueW(
+                root,
+                PCWSTR(path.as_ptr()),
+                PCWSTR::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                Some(&mut sz),
+            );
+            if r.is_ok() {
+                let n = (sz as usize / 2).saturating_sub(1).min(buf.len());
+                let text = String::from_utf16_lossy(&buf[..n]);
+                let text = text.trim().trim_matches('"');
+                if !text.is_empty() {
+                    let p = std::path::PathBuf::from(text);
+                    if p.is_file() { return Some(p); }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn mister_exe() -> Option<std::path::PathBuf> {
+    if let Some(p) = reg_app_path("misterdownloadmanager.exe") {
+        return Some(p);
+    }
     let mut bases: Vec<std::path::PathBuf> = Vec::new();
-    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA"] {
         if let Ok(v) = std::env::var(var) {
-            bases.push(std::path::PathBuf::from(v));
-            bases.push(std::path::PathBuf::from(std::env::var(var).unwrap()).join("Programs"));
+            let base = std::path::PathBuf::from(&v);
+            bases.push(base.join("Programs"));
+            bases.push(base);
         }
+    }
+    if let Ok(v) = std::env::var("LOCALAPPDATA") {
+        // instalacao pelo winget (link do pacote)
+        let p = std::path::PathBuf::from(v)
+            .join("Microsoft").join("WinGet").join("Links")
+            .join("misterdownloadmanager.exe");
+        if p.is_file() { return Some(p); }
     }
     for base in bases {
         for folder in ["Mister Download Manager", "MisterDownloadManager"] {
@@ -1568,27 +1819,48 @@ fn mister_exe() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Entrega o download ao Mister Download Manager instalado, que abre
-/// a janela dele igual no Chrome. Se nao achar o programa ou ele nao
-/// abrir, retorna false e o Lua baixa normalmente, sem bloquear.
+/// Entrega o download ao Mister Download Manager instalado
+/// (comando oficial dele: /d endereco /p pasta /f nome, sem /n
+/// para abrir a janela de informacao igual no Chrome). Se nao
+/// achar o programa ou ele nao abrir, retorna false e o Lua
+/// baixa normalmente, sem bloquear. Falha fica guardada por
+/// 1 minuto para nao tentar abrir o Mister varias vezes no
+/// mesmo clique (nova janela + navegacao + download).
 fn hand_to_mister(uri: &str, name: &str) -> bool {
-    let Some(exe) = mister_exe() else { return false };
-    std::process::Command::new(exe)
+    static UNAVAILABLE_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
+        std::sync::Mutex::new(None);
+    if let Ok(guard) = UNAVAILABLE_UNTIL.lock() {
+        if let Some(until) = *guard {
+            if std::time::Instant::now() < until {
+                return false;
+            }
+        }
+    }
+    let Some(exe) = mister_exe() else {
+        if let Ok(mut guard) = UNAVAILABLE_UNTIL.lock() {
+            *guard = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        }
+        return false;
+    };
+    let ok = std::process::Command::new(exe)
         .arg("/d").arg(uri)
         .arg("/p").arg(store::downloads_dir())
         .arg("/f").arg(name)
         .spawn()
-        .is_ok()
+        .is_ok();
+    if !ok {
+        if let Ok(mut guard) = UNAVAILABLE_UNTIL.lock() {
+            *guard = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        }
+    }
+    ok
 }
 
 /// Lista só extensões escolhidas pela pessoa. Clipboard/PDF são
 /// componentes internos do WebView2, não extensões instaladas no Lua.
 pub fn list_extensions(b: &Browser) -> Vec<ExtInfo> {
     let all = list_extensions_raw(b);
-    MISTER_ENABLED.store(
-        all.iter().any(|e| e.enabled && e.name.to_lowercase().contains("mister")),
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    refresh_mister_flag(&all);
     all.into_iter().filter(|e| !is_builtin_extension(&e.name)).collect()
 }
 
@@ -1599,10 +1871,7 @@ pub fn clean_builtin_extensions(b: &Browser) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
     let all = list_extensions_raw(b);
-    MISTER_ENABLED.store(
-        all.iter().any(|e| e.enabled && e.name.to_lowercase().contains("mister")),
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    refresh_mister_flag(&all);
     for e in all {
         if is_builtin_extension(&e.name) {
             if remove_extension_inner(b, &e.id).is_err() && e.enabled {
@@ -1661,6 +1930,14 @@ pub fn add_extension(b: &Browser, folder: &std::path::Path) -> Result<String, St
     std::mem::forget(h);
     for _ in 0..400 {
         if let Some(v) = slot.lock().unwrap().take() {
+            if let Ok(name) = &v {
+                // guarda id -> pasta (popup) e a flag do Mister
+                let all = list_extensions_raw(b);
+                refresh_mister_flag(&all);
+                if let Some(e) = all.iter().find(|e| &e.name == name) {
+                    save_extension_folder(&e.id, folder);
+                }
+            }
             return v;
         }
         pump_messages();
@@ -1726,8 +2003,11 @@ fn set_extension_enabled_inner(b: &Browser, id: &str, enabled: bool) -> Result<(
 
 pub fn set_extension_enabled(b: &Browser, id: &str, enabled: bool) -> Result<(), String> {
     set_extension_enabled_inner(b, id, enabled)?;
-    // Confere o estado real antes de dizer que deu certo.
-    match list_extensions_raw(b).into_iter().find(|e| e.id == id) {
+    // Confere o estado real antes de dizer que deu certo e
+    // atualiza a flag guardada do Mister na hora.
+    let all = list_extensions_raw(b);
+    refresh_mister_flag(&all);
+    match all.into_iter().find(|e| e.id == id) {
         Some(e) if e.enabled == enabled => Ok(()),
         Some(_) => Err("O motor não confirmou a mudança.".into()),
         None => Err("Extensão não encontrada depois da mudança.".into()),
@@ -1756,7 +2036,9 @@ fn remove_extension_inner(b: &Browser, id: &str) -> Result<(), String> {
 /// acabar e a extensão parecia continuar instalada.
 pub fn remove_extension(b: &Browser, id: &str) -> Result<(), String> {
     remove_extension_inner(b, id)?;
-    if list_extensions_raw(b).iter().any(|e| e.id == id) {
+    let all = list_extensions_raw(b);
+    refresh_mister_flag(&all);
+    if all.iter().any(|e| e.id == id) {
         return Err("O motor ainda lista a extensão depois de remover.".into());
     }
     // Pasta guardada pelo Lua para extensão da loja sai junto; pasta

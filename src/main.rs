@@ -3791,6 +3791,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 struct ExtAux {
     ids: Vec<String>,
     enabled: Vec<bool>,
+    names: Vec<String>,
 }
 
 fn ext_aux(hwnd: HWND) -> Option<*mut ExtAux> {
@@ -3807,6 +3808,7 @@ fn refresh_extensions(hwnd: HWND) {
         let _ = SendMessageW(lb, LB_RESETCONTENT, Some(WPARAM(0)), None);
         let mut ids = Vec::new();
         let mut enabled = Vec::new();
+        let mut names = Vec::new();
         if exts.is_empty() {
             let wv = wide("Nenhuma extensão instalada.");
             let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
@@ -3818,10 +3820,12 @@ fn refresh_extensions(hwnd: HWND) {
             let _ = SendMessageW(lb, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wv.as_ptr() as isize)));
             ids.push(e.id.clone());
             enabled.push(e.enabled);
+            names.push(e.name.clone());
         }
         if let Some(aux) = ext_aux(hwnd) {
             (*aux).ids = ids;
             (*aux).enabled = enabled;
+            (*aux).names = names;
         }
     }
 }
@@ -3879,7 +3883,7 @@ fn open_extensions_window(owner: HWND) {
 unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            let aux = Box::into_raw(Box::new(ExtAux { ids: Vec::new(), enabled: Vec::new() }));
+            let aux = Box::into_raw(Box::new(ExtAux { ids: Vec::new(), enabled: Vec::new(), names: Vec::new() }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, aux as isize);
             mk_title(hwnd, "Extensões", "Nenhuma vem instalada. Você escolhe o que adicionar.");
             mk_static(hwnd, "Na Chrome Web Store, toque em Adicionar ao Lua e confira as permissões aqui. Selecione uma extensão e toque em Abrir popup para usar a janelinha dela.", rr(24, 76, 632, 36));
@@ -3939,7 +3943,7 @@ unsafe extern "system" fn extensions_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     if eid.is_empty() {
                         show_dark_message(hwnd, "Extensões — Lua Browser",
                             "Escolha uma extensão", "Toque numa extensão da lista primeiro.", false);
-                    } else if let Some(url) = tab::extension_popup_url(&eid) {
+                    } else if let Some(url) = tab::extension_popup_url(&eid, &ext_aux(hwnd).and_then(|aux| (&(*aux).names).get(sel as usize).cloned()).unwrap_or_default()) {
                         if let Some(b) = browser_ptr(owner) {
                             (*b).open_tab(&url, false);
                         }
