@@ -1826,6 +1826,7 @@ fn mister_exe() -> Option<std::path::PathBuf> {
 /// baixa normalmente, sem bloquear. Falha fica guardada por
 /// 1 minuto para nao tentar abrir o Mister varias vezes no
 /// mesmo clique (nova janela + navegacao + download).
+// Entrega unica: quem chama marca claim_download apos o sucesso.
 fn hand_to_mister(uri: &str, name: &str) -> bool {
     static UNAVAILABLE_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
         std::sync::Mutex::new(None);
